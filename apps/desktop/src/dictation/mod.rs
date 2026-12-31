@@ -501,6 +501,7 @@ impl Dictation {
             return;
         }
         let message = message(error);
+        tracing::warn!(error = %message, "dictation_run_failed");
         self.update_status(cx, |status| status.error = Some(message.clone()));
         cx.emit(DictationFailed(message));
     }

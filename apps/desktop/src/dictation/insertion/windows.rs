@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use desktop_runtime::{Result as ServiceResult, ServiceError};
 use windows::Win32::{
+    Foundation::RPC_E_CHANGED_MODE,
     System::{Com::*, Ole::*, Variant::VariantToBoolean},
     UI::{Accessibility::*, Input::KeyboardAndMouse::*},
 };
@@ -28,19 +29,39 @@ fn failed(message: String) -> ServiceError {
     ServiceError::Failed(message.into())
 }
 
-struct Com;
+struct Com {
+    initialized: bool,
+}
+
+impl Com {
+    /// The worker threads that reach this code share a pool, and a thread keeps
+    /// the apartment mode an earlier task gave it. When that mode is not the one
+    /// asked for here, Windows answers `RPC_E_CHANGED_MODE`; COM is still usable
+    /// on the thread and the call changed nothing, so the apartment is left as
+    /// found. Every other outcome either initialized COM on this thread and must
+    /// be balanced, or failed.
+    fn initialize() -> Result<Self, String> {
+        let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if result == RPC_E_CHANGED_MODE {
+            return Ok(Self { initialized: false });
+        }
+        result.ok().map_err(|error| error.to_string())?;
+        Ok(Self { initialized: true })
+    }
+}
 
 impl Drop for Com {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        if self.initialized {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
 fn with_focused<T>(
     work: impl FnOnce(IUIAutomationElement) -> Result<T, String>,
 ) -> Result<T, String> {
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }.map_err(|e| e.to_string())?;
-    let _com = Com;
+    let _com = Com::initialize()?;
     let automation: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
             .map_err(|e| e.to_string())?;
@@ -150,5 +171,36 @@ fn insert(target: &str, text: &str) -> Result<(), String> {
         0 => Err("Windows blocked the dictation. Elevated apps may block text insertion. Copy your last dictation from Settings > Dictation.".into()),
         sent if sent == inputs.len() => Ok(()),
         _ => Err("Windows could not insert the entire dictation. Check the field before copying your last dictation. Elevated apps may block text insertion.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+
+    use super::Com;
+
+    #[test]
+    fn com_keeps_an_apartment_mode_that_was_already_set() {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .unwrap();
+        let first = Com::initialize();
+        let second = Com::initialize();
+        unsafe { CoUninitialize() };
+        assert!(!first.unwrap().initialized);
+        assert!(!second.unwrap().initialized);
+    }
+
+    #[test]
+    fn com_releases_only_what_it_initialized() {
+        std::thread::spawn(|| {
+            let first = Com::initialize().unwrap();
+            let second = Com::initialize().unwrap();
+            assert!(first.initialized);
+            assert!(second.initialized);
+        })
+        .join()
+        .unwrap();
     }
 }
