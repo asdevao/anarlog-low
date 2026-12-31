@@ -28,6 +28,33 @@ const MAX_RETRIES: u32 = 4;
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
+// 本机版新增的 AI 提供方 Agnes：OpenAI 兼容的聊天接口（/chat/completions），服务地址固定。
+// 密钥优先用设置里保存的；没有保存时读环境变量 AGNES_API_KEY（密钥只放在环境变量里，不写进数据库）。
+pub const AGNES_PROVIDER: &str = "agnes";
+pub const AGNES_BASE_URL: &str = "https://apihub.agnes-ai.com/v1";
+/// 设置页模型列表里的聊天模型（接口的 /models 还列出图像、视频模型，不放在这里）。
+pub const AGNES_MODELS: &[&str] = &[
+    "agnes-2.5-flash",
+    "agnes-2.5-pro",
+    "agnes-3.0-flash",
+    "agnes-3.0-pro",
+];
+pub const AGNES_DEFAULT_MODEL: &str = "agnes-2.5-flash";
+pub const AGNES_ENV_KEY: &str = "AGNES_API_KEY";
+
+/// 环境变量 AGNES_API_KEY 的值（去掉首尾空白）；变量不存在、读取失败或内容为空时返回 None。
+pub fn agnes_env_key() -> Option<String> {
+    std::env::var(AGNES_ENV_KEY)
+        .ok()
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+}
+
+/// 这个提供方的密钥能否由环境变量提供（目前只有 Agnes），并且环境变量已设置。
+pub fn env_key_available(provider: &str) -> bool {
+    provider == AGNES_PROVIDER && agnes_env_key().is_some()
+}
+
 pub(crate) fn is_local_provider(provider: &str, base_url: &str) -> bool {
     matches!(
         provider,
@@ -1269,6 +1296,7 @@ pub fn default_base(provider: &str) -> Option<String> {
             "meta" => "https://api.meta.ai/v1",
             "github_copilot" => "https://api.githubcopilot.com",
             "chatgpt" => "https://chatgpt.com/backend-api/codex",
+            "agnes" => AGNES_BASE_URL,
             _ => return None,
         }
         .into(),

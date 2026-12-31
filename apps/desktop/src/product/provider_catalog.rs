@@ -472,6 +472,18 @@ pub const LLM: &[ProviderInfo] = &[
         built_in: true,
     },
     ProviderInfo {
+        id: "agnes",
+        name: "Agnes",
+        badge: None,
+        // 固定的服务地址（与 meeting::provider::default_base 一致）。密钥可以保存在设置里，
+        // 也可以来自环境变量 AGNES_API_KEY（见 meeting::provider::agnes_env_key）。
+        base_url: "https://apihub.agnes-ai.com/v1",
+        needs_base_url: false,
+        needs_api_key: true,
+        subscription: false,
+        built_in: false,
+    },
+    ProviderInfo {
         id: "claude",
         name: "Claude",
         badge: Some("Subscription"),
@@ -1206,5 +1218,31 @@ mod tests {
                 assert_ne!(stt_model_label(model), *model, "{}/{model}", provider.id);
             }
         }
+    }
+
+    #[test]
+    fn agnes_has_a_fixed_address_and_asks_for_a_key() {
+        let info = LLM
+            .iter()
+            .find(|info| info.id == "agnes")
+            .expect("agnes is in the LLM catalog");
+        assert_eq!(info.name, "Agnes");
+        assert!(!info.needs_base_url);
+        assert!(info.needs_api_key);
+        assert!(!info.subscription);
+        assert!(!info.built_in);
+        let default = "https://apihub.agnes-ai.com/v1";
+        assert_eq!(info.base_url, default);
+        assert_eq!(
+            crate::meeting::provider::default_base("agnes"),
+            Some(default.into()),
+            "the settings row and the provider must agree on the service address"
+        );
+        // 只有 Agnes 的密钥可以由环境变量提供；环境变量是否设置不影响这个判断的对应关系。
+        assert_eq!(
+            crate::meeting::provider::env_key_available(crate::meeting::provider::AGNES_PROVIDER),
+            crate::meeting::provider::agnes_env_key().is_some()
+        );
+        assert!(!crate::meeting::provider::env_key_available("openai"));
     }
 }

@@ -237,8 +237,10 @@ async fn uses_hosted_llm(
     else {
         return true;
     };
+    let env_key = crate::meeting::provider::env_key_available(&provider);
     let blocked = |base: &str, key: &str| {
-        info.needs_base_url && base.trim().is_empty() || info.needs_api_key && key.trim().is_empty()
+        info.needs_base_url && base.trim().is_empty()
+            || info.needs_api_key && key.trim().is_empty() && !env_key
     };
     if !blocked(info.base_url, "") {
         return false;
@@ -635,7 +637,10 @@ fn missing_field(
     let info = catalog(kind).iter().find(|info| info.id == provider)?;
     if info.needs_base_url && base.is_empty() {
         Some("Enter a base URL.")
-    } else if info.needs_api_key && secret.trim().is_empty() {
+    } else if info.needs_api_key
+        && secret.trim().is_empty()
+        && !crate::meeting::provider::env_key_available(provider)
+    {
         Some("Enter an API key.")
     } else {
         None
@@ -4781,6 +4786,11 @@ impl ProviderView {
         if self.kind == ProviderKind::Stt && info.id == litellm::PROVIDER {
             return !self.discovery_base(info.id).is_empty();
         }
+        if crate::meeting::provider::env_key_available(info.id) {
+            // Agnes 的密钥可以来自环境变量 AGNES_API_KEY：有环境变量时不需要任何设置，
+            // 直接算已连接，模型菜单里才能选到它。
+            return true;
+        }
         let Some(snapshot) = self.snapshot.as_ref() else {
             return false;
         };
@@ -4945,6 +4955,15 @@ impl ProviderView {
                     (ProviderKind::Llm, true) => host_of(&self.stored_base(id)).into(),
                     (ProviderKind::Llm, false) => "Enter your LiteLLM proxy URL, including any path prefix, and a virtual key if your gateway needs one. The key is sent only to this gateway. Your gateway receives chat or summary context, including messages, notes, transcripts, participants and dictionary terms.".into(),
                 },
+            )
+        } else if connected && id == crate::meeting::provider::AGNES_PROVIDER {
+            Some(
+                crate::i18n::t_resolved(
+                    "Uses the key saved here, or the AGNES_API_KEY environment variable when nothing is saved",
+                    cx,
+                )
+                .text
+                .into(),
             )
         } else if connected && !inline && !info.needs_api_key {
             Some(host_of(&self.stored_base(id)).into())

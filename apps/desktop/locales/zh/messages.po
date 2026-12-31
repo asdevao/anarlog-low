@@ -12490,3 +12490,7 @@ msgstr "你的 IT 管理员已停用 Google Antigravity。"
 #: src/workspace/open_note/summary.rs
 msgid "Add your own LLM API key to generate a summary from this transcript."
 msgstr "添加自己的大语言模型 API 密钥，即可根据此转录文本生成摘要。"
+
+#: src/product/providers.rs
+msgid "Uses the key saved here, or the AGNES_API_KEY environment variable when nothing is saved"
+msgstr "使用这里保存的密钥；没有保存时使用环境变量 AGNES_API_KEY"

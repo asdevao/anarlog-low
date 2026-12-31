@@ -169,6 +169,9 @@ fn fallback_models_in(
             ids_as_entries(COPILOT_SUBSCRIPTION_FALLBACK_MODELS)
         }
         (ProviderKind::Llm, "kimi_code") => ids_as_entries(KIMI_CODE_FALLBACK_MODELS),
+        (ProviderKind::Llm, crate::meeting::provider::AGNES_PROVIDER) => {
+            ids_as_entries(crate::meeting::provider::AGNES_MODELS)
+        }
         (ProviderKind::Llm, "google_vertex_ai") => ids_as_entries(GOOGLE_VERTEX_AI_MODELS),
         (ProviderKind::Llm, "cloudflare_workers_ai") => {
             ids_as_entries(CLOUDFLARE_WORKERS_AI_MODELS)
@@ -2815,6 +2818,25 @@ mod tests {
                     label: (*id).into()
                 })
                 .collect::<Vec<_>>()
+        );
+        // 远程目录里没有 Agnes：模型列表来自内置的聊天模型，默认模型排在第一位。
+        assert_eq!(
+            fallback_models_in(
+                &catalog,
+                ProviderKind::Llm,
+                crate::meeting::provider::AGNES_PROVIDER
+            ),
+            crate::meeting::provider::AGNES_MODELS
+                .iter()
+                .map(|id| ModelEntry {
+                    id: (*id).into(),
+                    label: (*id).into(),
+                })
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            crate::meeting::provider::AGNES_MODELS[0],
+            crate::meeting::provider::AGNES_DEFAULT_MODEL
         );
     }
 

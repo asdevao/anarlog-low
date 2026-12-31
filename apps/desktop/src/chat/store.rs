@@ -315,7 +315,7 @@ pub fn model_status(
             };
             let key =
                 stored.unwrap_or_else(|| config["api_key"].as_str().unwrap_or_default().into());
-            if key.trim().is_empty() {
+            if key.trim().is_empty() && !crate::meeting::provider::env_key_available(&provider) {
                 return Ok((false, false));
             }
         }

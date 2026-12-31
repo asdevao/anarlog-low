@@ -415,10 +415,16 @@ impl ProviderServices {
                     .map_err(failure)?
                     .unwrap_or_default()
             } else {
-                stored
+                let saved = stored
                     .unwrap_or_else(|| config["api_key"].as_str().unwrap_or_default().into())
                     .trim()
-                    .into()
+                    .to_owned();
+                // Agnes：没有保存密钥时用环境变量 AGNES_API_KEY。
+                if saved.is_empty() && super::provider::env_key_available(&connection.provider) {
+                    super::provider::agnes_env_key().unwrap_or_default()
+                } else {
+                    saved
+                }
             };
             if connection.api_key.is_empty() && !key_optional {
                 return Err(if stt {

@@ -8097,3 +8097,7 @@ msgstr "Restore previous format"
 #: src/workspace/open_note/summary.rs
 msgid "Add your own LLM API key to generate a summary from this transcript."
 msgstr "Add your own LLM API key to generate a summary from this transcript."
+
+#: src/product/providers.rs
+msgid "Uses the key saved here, or the AGNES_API_KEY environment variable when nothing is saved"
+msgstr "Uses the key saved here, or the AGNES_API_KEY environment variable when nothing is saved"
