@@ -552,7 +552,7 @@ async fn setting_rows(
             services
                 .executor
                 .execute(
-                    sql.into(),
+                    sql,
                     keys.iter().map(|(key, _)| serde_json::json!(key)).collect(),
                 )
                 .await

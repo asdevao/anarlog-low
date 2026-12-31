@@ -1301,7 +1301,7 @@ mod tests {
                 .receive()
                 .await
                 .unwrap();
-            let mut snapshot =
+            let snapshot =
                 crate::product::settings::decode(&watch.snapshots.borrow().rows).unwrap();
             super::super::apply_consent(&snapshot);
             // local edition: consent defaults to off; opt in through the private flag

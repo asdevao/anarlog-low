@@ -1248,7 +1248,7 @@ mod tests {
                 ],
             })
         );
-        assert_eq!(TriggerBinding::parse("RightAlt+F9").is_some(), true);
+        assert!(TriggerBinding::parse("RightAlt+F9").is_some());
         assert_eq!(TriggerBinding::parse("not-a-key"), None);
     }
 

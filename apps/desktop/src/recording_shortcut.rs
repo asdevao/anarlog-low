@@ -1918,8 +1918,6 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn configure_failure_switches_record_binding_to_hook_fallback() {
-        use futures::StreamExt as _;
-
         let backend = FakeBackend {
             fail_accelerator: Arc::new(Mutex::new(Some("Control+Alt+KeyJ".into()))),
             ..FakeBackend::default()
@@ -1936,7 +1934,7 @@ mod tests {
         ));
         assert!(hub.hook_trigger_armed());
         let mut seen = Vec::new();
-        while let Ok(Some(change)) = rx.try_next() {
+        while let Ok(change) = rx.try_recv() {
             seen.push(change);
         }
         assert_eq!(
@@ -1964,7 +1962,7 @@ mod tests {
         ));
         assert!(!hub.hook_trigger_armed());
         let mut cleared = Vec::new();
-        while let Ok(Some(change)) = rx.try_next() {
+        while let Ok(change) = rx.try_recv() {
             cleared.push(change);
         }
         assert_eq!(cleared, vec![None]);
@@ -1980,8 +1978,6 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn suspension_disarms_hook_fallback_and_resume_rearms_it() {
-        use futures::StreamExt as _;
-
         let backend = FakeBackend {
             fail_accelerator: Arc::new(Mutex::new(Some("Control+Alt+KeyJ".into()))),
             ..FakeBackend::default()
@@ -1993,7 +1989,7 @@ mod tests {
             .unwrap();
         assert!(hub.hook_trigger_armed());
         let mut armed = Vec::new();
-        while let Ok(Some(change)) = rx.try_next() {
+        while let Ok(change) = rx.try_recv() {
             armed.push(change);
         }
         assert_eq!(armed, vec![Some("Control+Alt+KeyJ".to_string())]);
@@ -2004,7 +2000,7 @@ mod tests {
             "capture suspends the hook trigger like the hotkey path"
         );
         let mut seen = Vec::new();
-        while let Ok(Some(change)) = rx.try_next() {
+        while let Ok(change) = rx.try_recv() {
             seen.push(change);
         }
         assert_eq!(seen, vec![None]);
@@ -2015,7 +2011,7 @@ mod tests {
             "resume falls back to the hook again when registration still fails"
         );
         let mut seen = Vec::new();
-        while let Ok(Some(change)) = rx.try_next() {
+        while let Ok(change) = rx.try_recv() {
             seen.push(change);
         }
         assert_eq!(seen, vec![Some("Control+Alt+KeyJ".to_string())]);
