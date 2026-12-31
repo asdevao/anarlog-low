@@ -11463,3 +11463,7 @@ msgstr "Puhe käyttää tekoälyasetusten OpenRouter-avainta vain osoitteissa op
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "IT-järjestelmänvalvojasi on poistanut Google Antigravityn käytöstä."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

@@ -8053,3 +8053,7 @@ msgstr "New format from your examples. It is not used until you save it."
 #: src/workspace/templates_view.rs
 msgid "Restore previous format"
 msgstr "Restore previous format"
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

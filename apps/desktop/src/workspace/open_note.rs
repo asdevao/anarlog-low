@@ -2327,7 +2327,11 @@ impl NoteView {
             .collect(),
             self.recording_menu_items(cx),
             [
-                self.home_menu_item(cx),
+                // local edition: "Keep only on this computer" moves a note between the
+                // cloud-synced homes, which the local edition never uses.
+                (!account::LOCAL_EDITION)
+                    .then(|| self.home_menu_item(cx))
+                    .flatten(),
                 Some(MenuItem::new(
                     Export,
                     "editor/FileDownloadIcon.svg",
@@ -3687,7 +3691,10 @@ impl NoteView {
     }
 
     fn meeting_control(&self, colors: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        (self.mode != SessionMode::Finalizing && self.meeting_over())
+        (self.mode != SessionMode::Finalizing
+            && self.meeting_over()
+            // local edition: sharing needs the hosted service, so the share button is hidden.
+            && !crate::product::account::LOCAL_EDITION)
             .then(|| self.share_button(colors, cx))
     }
 

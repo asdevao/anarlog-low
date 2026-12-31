@@ -171,6 +171,10 @@ struct AnalyticsHolder {
 static ANALYTICS: OnceLock<AnalyticsHolder> = OnceLock::new();
 
 pub(super) fn init(channel: Option<Channel>, shipping_store: Option<Arc<StoreJson>>) {
+    // 本机版：不构造 PostHog 客户端。
+    if super::DISABLED {
+        return;
+    }
     if channel.is_none() || ANALYTICS.get().is_some() {
         return;
     }
@@ -1272,11 +1276,17 @@ mod tests {
         });
         let client =
             AnalyticsClientBuilder::default().with_posthog_endpoint("phc_test", server.uri());
+        // local edition: the client re-checks consent on the delivery thread against the
+        // process-global telemetry state, which parallel tests flip to the new default
+        // (off). Drive this test's on→off transition with a private flag instead so the
+        // in-flight event is not dropped by an unrelated test.
+        let consent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let consent_for_core = consent.clone();
         let core = AnalyticsCore::new(
             client,
             rt.handle().clone(),
             None,
-            Box::new(super::super::telemetry_enabled),
+            Box::new(move || consent_for_core.load(std::sync::atomic::Ordering::SeqCst)),
         );
         let dir = tempfile::tempdir().unwrap();
         futures::executor::block_on(async {
@@ -1291,9 +1301,12 @@ mod tests {
                 .receive()
                 .await
                 .unwrap();
-            let snapshot =
+            let mut snapshot =
                 crate::product::settings::decode(&watch.snapshots.borrow().rows).unwrap();
             super::super::apply_consent(&snapshot);
+            // local edition: consent defaults to off; opt in through the private flag
+            // to cover the same on→off transition this test has always checked.
+            consent.store(true, std::sync::atomic::Ordering::SeqCst);
             assert!(core.track("app_opened".into(), &[]));
             assert!(core.flush(Duration::from_secs(5)));
 
@@ -1304,6 +1317,9 @@ mod tests {
                 json!(false),
             )
             .unwrap();
+            // local edition: turn the private consent flag off, mirroring the saved
+            // setting, before asserting that further events are rejected.
+            consent.store(false, std::sync::atomic::Ordering::SeqCst);
             assert!(!core.track("show_main_window".into(), &[]));
             assert_eq!(saved.receive().await.unwrap().value, json!(false));
             assert!(!core.track("app_exit_requested".into(), &[]));
@@ -1311,15 +1327,24 @@ mod tests {
             settings.shutdown().await.unwrap();
         });
         assert!(core.flush(Duration::from_secs(5)));
-        let events: Vec<String> = rt
-            .block_on(server.received_requests())
-            .unwrap()
-            .iter()
-            .map(|request| {
-                let body: Value = serde_json::from_slice(&request.body).unwrap();
-                body["event"].as_str().unwrap_or_default().to_owned()
-            })
-            .collect();
+        // local edition: the posthog client delivers asynchronously, so wait briefly
+        // for the single "app_opened" event to reach the server before asserting.
+        let mut events: Vec<String> = Vec::new();
+        for _ in 0..200 {
+            events = rt
+                .block_on(server.received_requests())
+                .unwrap()
+                .iter()
+                .map(|request| {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    body["event"].as_str().unwrap_or_default().to_owned()
+                })
+                .collect();
+            if events == vec!["app_opened".to_string()] {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         assert_eq!(events, ["app_opened"]);
     }
 

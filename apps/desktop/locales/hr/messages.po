@@ -11346,3 +11346,7 @@ msgstr "Glas dijeli OpenRouter ključ iz AI modela samo s adresama openrouter.ai
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Vaš je IT administrator isključio Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

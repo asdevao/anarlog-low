@@ -11346,3 +11346,7 @@ msgstr "Sekcja Głos udostępnia klucz OpenRouter z sekcji Modele AI tylko adres
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Administrator IT wyłączył Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

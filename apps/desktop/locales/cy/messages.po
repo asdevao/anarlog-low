@@ -11458,3 +11458,7 @@ msgstr "Dim ond gydag openrouter.ai, eu.openrouter.ai neu us.openrouter.ai y mae
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Diffoddodd eich gweinyddwr TG Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

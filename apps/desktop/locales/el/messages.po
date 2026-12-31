@@ -11354,3 +11354,7 @@ msgstr "Η ενότητα «Φωνή» μοιράζεται το κλειδί Op
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Ο διαχειριστής IT απενεργοποίησε το Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

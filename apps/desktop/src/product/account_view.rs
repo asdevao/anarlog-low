@@ -503,6 +503,9 @@ impl ProductPane {
                     body().child(sign_in).children(card).child(activity)
                 }
             }
+            // local edition: there is no account, subscription or referral program, so
+            // the plan page renders an empty body (the route can still be deep-linked).
+            "plan" if account::LOCAL_EDITION => body(),
             "plan" => {
                 let referrals = account.earns_referral_months();
                 body()
@@ -535,19 +538,27 @@ impl ProductPane {
                         .as_ref()
                         .and_then(|service| service.read(cx).note_homes(cx)),
                 ),
-            "developers" => body()
-                .child(self.page_links(
-                    "Connected apps",
+            "developers" => {
+                // local edition: CRM connections are managed through the hosted Anarlog
+                // account service, so the link is hidden. The automations page is gone too.
+                let links: &[(&str, &str)] = if account::LOCAL_EDITION {
+                    &[("calendar", "Calendars"), ("imports", "Import notes")]
+                } else {
                     &[
                         ("calendar", "Calendars"),
                         ("crm", "CRM"),
                         ("imports", "Import notes"),
-                        ("automations", "Automations"),
-                    ],
-                    colors,
-                    cx,
-                ))
-                .children(self.service.clone()),
+                    ]
+                };
+                body()
+                    .child(self.page_links("Connected apps", links, colors, cx))
+                    // local edition: the "Cloud API and connectors" section uploads
+                    // meeting content to the hosted service, which the local edition
+                    // never connects to, so the whole section stays hidden.
+                    .when(!account::LOCAL_EDITION, |view| {
+                        view.children(self.service.clone())
+                    })
+            }
             "referrals" => self.referrals(&account, colors, cx),
             "crm" => {
                 let view = self
@@ -592,6 +603,10 @@ impl ProductPane {
 
     fn account(&mut self, account: &Account, colors: &Theme, cx: &mut Context<Self>) -> Div {
         let Some(user) = account.user.clone() else {
+            // local edition: never signed in, so the sign-in card is not shown.
+            if account::LOCAL_EDITION {
+                return body();
+            }
             if self.account_ui.signing_in {
                 let reopen = crate::i18n::t_resolved("Reopen sign-in page", cx);
                 return body()
@@ -2417,6 +2432,10 @@ mod tests {
 
     #[test]
     fn teams_unlocks_for_existing_workspaces_and_pro_unlocks_everything() {
+        if crate::product::account::LOCAL_EDITION {
+            // local edition: is_pro() is always true, so no page is ever locked.
+            return;
+        }
         let member = Workspace {
             id: "w".into(),
             name: "Acme".into(),

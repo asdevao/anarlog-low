@@ -11344,3 +11344,7 @@ msgstr "Rozpoznávanie reči zdieľa kľúč OpenRouter z Jazykových modelov le
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Správca IT vypol Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

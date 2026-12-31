@@ -5876,3 +5876,7 @@ msgstr ""
 #: src/product/pages.rs
 msgid "Zoom out"
 msgstr ""
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

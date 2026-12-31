@@ -561,7 +561,16 @@ mod tests {
         let (runtime, session) = start(&directory, "Therapy");
         let window = open(&runtime, &session, false);
         settle(&window, Home::Personal);
-        assert_eq!(home_item(&window), None);
+        assert_eq!(
+            home_item(&window),
+            if account::LOCAL_EDITION {
+                // local edition: is_pro is true without a signed-in account, so
+                // the "keep on this device" action is offered right away.
+                Some((keep_label(), false))
+            } else {
+                None
+            }
+        );
 
         set_pro(&window, true);
         assert_eq!(home_item(&window), Some((keep_label(), false)));

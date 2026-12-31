@@ -23,6 +23,9 @@ pub use reason::{
 #[cfg(test)]
 pub(crate) use sentry::tests::{capture_sanitized, fingerprints};
 
+// 本机版：完全不初始化 PostHog 和 Sentry。
+pub const DISABLED: bool = true;
+
 static TELEMETRY: AtomicU8 = AtomicU8::new(Off as u8);
 static CRASH: AtomicU8 = AtomicU8::new(Off as u8);
 static CRASH_REPORTING_FOLLOWS_TELEMETRY: AtomicBool = AtomicBool::new(true);
@@ -116,10 +119,12 @@ pub fn crash_reporting_enabled() -> bool {
 }
 
 pub fn consent_from_settings(snapshot: &Snapshot) -> (bool, bool) {
+    // 本机版：没有显式保存过 consent（Default 源）按不共享处理，缺省关闭。
     let telemetry = snapshot
         .get("telemetry_consent")
+        .filter(|setting| setting.source != "Default")
         .and_then(|setting| setting.value.as_bool())
-        .unwrap_or(true);
+        .unwrap_or(false);
     let crash = snapshot
         .get("crash_reporting_consent")
         .filter(|setting| setting.source != "Default")
@@ -442,7 +447,8 @@ mod tests {
     #[test]
     fn consent_from_settings_honors_legacy_and_direct_overrides() {
         let defaults = crate::product::settings::decode(&[]).unwrap();
-        assert_eq!(consent_from_settings(&defaults), (true, true));
+        // 本机版：缺省 consent 为不共享。
+        assert_eq!(consent_from_settings(&defaults), (false, false));
 
         let legacy_opt_out = crate::product::settings::decode(&[row(
             "legacy_settings_document",
@@ -474,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_install_shares_usage_data_until_it_opts_out() {
+    fn a_fresh_install_shares_nothing_until_it_opts_in() {
         let _consent = consent_test_guard();
         let fresh = crate::product::settings::decode(&[]).unwrap();
         let shared = || {
@@ -484,27 +490,30 @@ mod tests {
                 anlg_host::usage_data_header(),
             )
         };
-        for opt_out in [
-            row("telemetry_consent", "false"),
+        // 本机版：新装用户缺省不共享使用数据，显式保存 true 才开始共享。
+        apply_consent(&fresh);
+        assert_eq!(
+            shared(),
+            (false, false, Some(("x-anarlog-usage-data", "off")))
+        );
+        for opt_in in [
+            row("telemetry_consent", "true"),
             row(
                 "legacy_settings_document",
-                r#"{"general":{"telemetry_consent":false}}"#,
+                r#"{"general":{"telemetry_consent":true}}"#,
             ),
         ] {
-            apply_consent(&fresh);
+            apply_consent(&crate::product::settings::decode(&[opt_in]).unwrap());
             assert_eq!(shared(), (true, true, None));
-            apply_consent(&crate::product::settings::decode(&[opt_out]).unwrap());
-            assert_eq!(
-                shared(),
-                (false, false, Some(("x-anarlog-usage-data", "off")))
-            );
         }
     }
 
     #[test]
     fn a_snapshot_read_before_an_opt_out_is_stored_does_not_undo_it() {
         let _consent = consent_test_guard();
-        let earlier = crate::product::settings::decode(&[]).unwrap();
+        // 本机版：缺省不共享，用显式保存的 true 充当“开启”快照。
+        let earlier =
+            crate::product::settings::decode(&[row("telemetry_consent", "true")]).unwrap();
         let stored_off =
             crate::product::settings::decode(&[row("telemetry_consent", "false")]).unwrap();
         apply_consent(&earlier);
@@ -531,7 +540,9 @@ mod tests {
     #[test]
     fn turning_a_consent_back_on_waits_for_the_next_settings_snapshot() {
         let _consent = consent_test_guard();
-        let allowed = crate::product::settings::decode(&[]).unwrap();
+        // 本机版：缺省不共享，用显式保存的 true 充当“开启”快照。
+        let allowed =
+            crate::product::settings::decode(&[row("telemetry_consent", "true")]).unwrap();
         let shared = || {
             let header_allows_usage_data = anlg_host::usage_data_header().is_none();
             assert_eq!(header_allows_usage_data, telemetry_enabled());
@@ -555,7 +566,9 @@ mod tests {
     #[test]
     fn a_failed_opt_out_holds_after_an_earlier_off_snapshot() {
         let _consent = consent_test_guard();
-        let stored_on = crate::product::settings::decode(&[]).unwrap();
+        // 本机版：缺省不共享，用显式保存的 true 充当“开启”快照。
+        let stored_on =
+            crate::product::settings::decode(&[row("telemetry_consent", "true")]).unwrap();
         let stored_off =
             crate::product::settings::decode(&[row("telemetry_consent", "false")]).unwrap();
         consent_saving("telemetry_consent", &json!(true));
@@ -584,7 +597,8 @@ mod tests {
     fn startup_consent_reads_database_and_fails_closed_on_managed_settings() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("app.db");
-        assert_eq!(load_startup_consent(&db_path), (true, true));
+        // 本机版：没有任何保存的 consent 时按不共享返回。
+        assert_eq!(load_startup_consent(&db_path), (false, false));
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

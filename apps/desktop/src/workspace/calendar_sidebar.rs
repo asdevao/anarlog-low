@@ -68,7 +68,8 @@ impl Provider {
         if cfg!(target_os = "macos") {
             &[Self::Apple, Self::Google, Self::Outlook]
         } else {
-            &[Self::Google, Self::Outlook]
+            // local edition: the Windows/Linux list only offered cloud accounts.
+            &[]
         }
     }
 }

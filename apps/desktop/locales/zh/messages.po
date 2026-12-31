@@ -12446,3 +12446,7 @@ msgstr "“语音”仅在使用 openrouter.ai、eu.openrouter.ai 或 us.openrou
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "你的 IT 管理员已停用 Google Antigravity。"
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "添加自己的大语言模型 API 密钥，即可根据此转录文本生成摘要。"

@@ -11577,3 +11577,7 @@ msgstr "„ხმა“ „ინტელექტის“ OpenRouter გა�
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "თქვენმა IT ადმინისტრატორმა Google Antigravity გამორთო."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

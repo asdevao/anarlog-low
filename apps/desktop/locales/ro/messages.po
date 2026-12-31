@@ -11352,3 +11352,7 @@ msgstr "Voce folosește în comun cheia OpenRouter din Modele AI doar cu openrou
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Administratorul IT a dezactivat Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

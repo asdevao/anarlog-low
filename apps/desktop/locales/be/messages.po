@@ -11345,3 +11345,7 @@ msgstr "«Голас» выкарыстоўвае ключ OpenRouter з раз�
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Ваш ІТ-адміністратар адключыў Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

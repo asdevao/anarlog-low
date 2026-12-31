@@ -277,22 +277,8 @@ pub const PAGES: &[Page] = &[
         ],
         false,
     ),
-    page_entry(
-        "sync",
-        "Data",
-        "Sync",
-        "product/RefreshIcon.svg",
-        &[
-            "Notes and sync",
-            "Cloud sync",
-            "Where notes are kept",
-            "New notes",
-            "Devices",
-            "Sync now",
-            "Use recovery key instead",
-        ],
-        true,
-    ),
+    // local edition: the "sync", "team" and "automations" pages depend on the hosted
+    // service, so their page entries are removed from the settings navigation.
     page_entry(
         "developers",
         "Data",
@@ -358,19 +344,6 @@ pub const PAGES: &[Page] = &[
         false,
     ),
     page_entry(
-        "team",
-        "Account",
-        "Team",
-        "product/UserGroupIcon.svg",
-        &[
-            "Teams",
-            "Members",
-            "Join automatically with a work email",
-            "Policies",
-        ],
-        true,
-    ),
-    page_entry(
         "folders",
         "Library",
         "Folders",
@@ -417,14 +390,6 @@ pub const PAGES: &[Page] = &[
         "product/ChartLineData01Icon.svg",
         &["Hours transcribed", "Daily conversations"],
         false,
-    ),
-    page_entry(
-        "automations",
-        "Workspace",
-        "Automations",
-        "workspace/ZapIcon.svg",
-        &[],
-        true,
     ),
     page_entry(
         "imports",
@@ -541,10 +506,8 @@ pub fn former_labels(page: Page) -> &'static [&'static str] {
 }
 
 pub fn opens_workspace(page: Page) -> bool {
-    matches!(
-        page.id,
-        "folders" | "calendar" | "contacts" | "templates" | "automations"
-    )
+    // local edition: "automations" is not a settings page anymore.
+    matches!(page.id, "folders" | "calendar" | "contacts" | "templates")
 }
 
 pub fn page(id: &str) -> Page {
@@ -673,7 +636,7 @@ mod tests {
         assert_eq!(found("dictionary"), ["transcription"]);
         assert_eq!(found("reasoning effort"), ["intelligence"]);
         assert_eq!(found("summaries"), ["intelligence"]);
-        assert_eq!(found("teams"), ["team"]);
+        assert!(!found("teams").contains(&"team")); // local edition: the team page is gone
         assert_eq!(found("sign out"), ["profile"]);
         assert_eq!(found("manage billing"), ["plan"]);
         assert_eq!(found("global shortcut"), ["shortcuts"]);
@@ -686,8 +649,9 @@ mod tests {
         assert_eq!(found("retention"), ["privacy"]);
         assert_eq!(found("data location"), ["privacy"]);
         assert_eq!(found("speech-to-text"), ["dictation"]);
-        assert_eq!(found("notes and sync"), ["sync"]);
-        assert_eq!(found("policies"), ["team"]);
+        // local edition: the sync and team pages are gone from search results.
+        assert!(!found("notes and sync").contains(&"sync"));
+        assert!(!found("policies").contains(&"team"));
         assert_eq!(found("microphone"), ["meetings", "dictation", "privacy"]);
         assert!(found("no such setting").is_empty());
         assert_eq!(found("").len(), PAGES.len());

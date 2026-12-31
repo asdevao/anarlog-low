@@ -11829,3 +11829,7 @@ msgstr "Veu comparteix la clau d'OpenRouter d'Intel·ligència només amb openro
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "L'administrador de TI ha desactivat Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

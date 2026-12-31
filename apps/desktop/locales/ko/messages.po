@@ -11412,3 +11412,7 @@ msgstr "음성은 AI 설정의 OpenRouter 키를 openrouter.ai, eu.openrouter.ai
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "IT 관리자가 Google Antigravity를 사용 중지했어요."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

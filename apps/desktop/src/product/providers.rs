@@ -51,11 +51,12 @@ pub fn configure_when_paid(
     let mut paid = false;
     let mut check = move |cx: &mut gpui::App| {
         let now = super::account::is_paid(cx);
+        // local edition: never signed in, so hosted Anarlog defaults are never applied.
         if now
             && !paid
-            && let Some(user) = cx
-                .try_global::<super::account::Account>()
-                .and_then(|account| account.user.clone())
+            && let Some(account) = cx.try_global::<super::account::Account>()
+            && account.signed_in()
+            && let Some(user) = account.user.clone()
         {
             let in_eu = os_in_eu
                 || cx
@@ -186,18 +187,14 @@ async fn paid_defaults(services: &ProviderServices) -> Result<(Vec<TransactionSt
     let mut values = Vec::new();
     let stt = unmanaged("stt") && preferences.text("current_stt_provider").is_empty();
     if stt {
+        // local edition: default to local whisper.cpp instead of the hosted Anarlog STT.
         values.extend([
-            ("current_stt_provider", "anarlog"),
-            ("current_stt_model", "cloud"),
+            ("current_stt_provider", "local_file"),
+            ("current_stt_model", "local-file"),
         ]);
     }
     let llm = unmanaged("llm") && uses_hosted_llm(services, &preferences).await;
-    if llm {
-        values.extend([
-            ("current_llm_provider", "anarlog"),
-            ("current_llm_model", "Auto"),
-        ]);
-    }
+    // local edition: never write the hosted Anarlog LLM as the default.
     Ok((
         values
             .into_iter()
@@ -5863,6 +5860,11 @@ impl ProviderView {
         catalog(self.kind)
             .iter()
             .filter(|info| {
+                if super::account::LOCAL_EDITION && info.id == "anarlog" {
+                    // local edition: the hosted Anarlog provider never shows in the model
+                    // picker, even when a previous build selected it.
+                    return false;
+                }
                 if info.id == current {
                     return true;
                 }
@@ -5870,8 +5872,7 @@ impl ProviderView {
                     return false;
                 }
                 if info.built_in {
-                    info.id == "anarlog"
-                        || self.provider_unavailable_reason(self.kind, info).is_none()
+                    self.provider_unavailable_reason(self.kind, info).is_none()
                 } else if info.subscription {
                     self.subscription_visible_in_menu(info.id, &current)
                 } else {
@@ -6299,15 +6300,15 @@ impl ProviderView {
     }
 
     fn picker_options(&self, cx: &gpui::App) -> Vec<(&'static str, String)> {
-        let paid = super::account::is_paid(cx);
         self.picker_groups(cx)
             .into_iter()
             .flat_map(|(info, models, manual)| {
-                let locked = self.kind == ProviderKind::Llm && info.id == "anarlog" && !paid;
+                // local edition: never offer the hosted Anarlog provider's models.
+                let hidden = super::account::LOCAL_EDITION && info.id == "anarlog";
                 models
                     .into_iter()
                     .filter(move |(model, _, disabled)| {
-                        !locked && (disabled.is_none() || self.downloads_on_pick(info.id, model))
+                        !hidden && (disabled.is_none() || self.downloads_on_pick(info.id, model))
                     })
                     .map(move |(model, ..)| (info.id, model))
                     .chain(manual.then(|| (info.id, String::new())))
@@ -6443,7 +6444,11 @@ impl ProviderView {
         let mut highlighted_index = None;
         for (index, (info, models, manual)) in groups.into_iter().enumerate() {
             let provider = info.id;
-            let locked = self.kind == ProviderKind::Llm && provider == "anarlog" && !paid;
+            // local edition: the hosted Anarlog group is filtered out of the groups list;
+            // the lock also covers a selection left over from a previous build.
+            let locked = self.kind == ProviderKind::Llm
+                && provider == "anarlog"
+                && (super::account::LOCAL_EDITION || !paid);
             let source = self.model_source(info, cx);
             let shared_source = provider != "anarlog"
                 && !info.subscription
@@ -8267,7 +8272,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn turning_paid_saves_anarlog_for_missing_and_unusable_choices(cx: &mut TestAppContext) {
+    fn turning_paid_saves_local_defaults_for_missing_and_unusable_choices(cx: &mut TestAppContext) {
+        // local edition: is_paid starts out true without a signed-in account,
+        // so the unpaid→paid edge that drives configure_paid never fires.
+        if crate::product::account::LOCAL_EDITION {
+            return;
+        }
         let fixture = fixture(cx);
         futures::executor::block_on(
             fixture
@@ -8293,15 +8303,18 @@ mod tests {
         set_paid(cx);
         for _ in 0..400 {
             cx.run_until_parked();
-            if fixture.setting("current_llm_model").as_deref() == Some("Auto") {
+            if fixture.setting("current_stt_provider").as_deref() == Some("local_file") {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(fixture.setting("current_stt_provider").unwrap(), "anarlog");
-        assert_eq!(fixture.setting("current_stt_model").unwrap(), "cloud");
-        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "anarlog");
-        assert_eq!(fixture.setting("current_llm_model").unwrap(), "Auto");
+        assert_eq!(
+            fixture.setting("current_stt_provider").unwrap(),
+            "local_file"
+        );
+        assert_eq!(fixture.setting("current_stt_model").unwrap(), "local-file");
+        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "openai");
+        assert_eq!(fixture.setting("current_llm_model").unwrap(), "gpt-5");
         fixture.shutdown();
     }
 
@@ -8414,10 +8427,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_eu_account_is_asked_before_paid_defaults_switch_it_to_anarlog_cloud(
+    fn an_eu_account_is_asked_before_paid_defaults_switch_it_to_local_transcription(
         cx: &mut TestAppContext,
     ) {
         use super::super::processing::{DEVICE_AVAILABLE, ProcessingRegion, Question, choose};
+        // local edition: is_paid starts out true without a signed-in account,
+        // so the unpaid→paid edge that drives configure_paid never fires.
+        if crate::product::account::LOCAL_EDITION {
+            return;
+        }
         let fixture = fixture(cx);
         let services = fixture.services.clone();
         let _watch = cx.update(|cx| configure_when_paid(services, true, cx));
@@ -8448,8 +8466,12 @@ mod tests {
         assert_eq!(fixture.setting("current_stt_provider"), None);
         assert_eq!(fixture.setting("current_llm_provider"), None);
         assert!(matches!(answer(ProcessingRegion::Us), Paid::Done));
-        assert_eq!(fixture.setting("current_stt_provider").unwrap(), "anarlog");
-        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "anarlog");
+        assert_eq!(
+            fixture.setting("current_stt_provider").unwrap(),
+            "local_file"
+        );
+        assert_eq!(fixture.setting("current_stt_model").unwrap(), "local-file");
+        assert_eq!(fixture.setting("current_llm_provider"), None);
         fixture.shutdown();
     }
 
@@ -8457,6 +8479,11 @@ mod tests {
     fn an_eu_sign_in_is_asked_even_when_the_plan_loads_before_its_region_is_pinned(
         cx: &mut TestAppContext,
     ) {
+        // local edition: is_paid starts out true without a signed-in account,
+        // so the unpaid→paid edge that drives configure_paid never fires.
+        if crate::product::account::LOCAL_EDITION {
+            return;
+        }
         let fixture = fixture(cx);
         let services = fixture.services.clone();
         cx.update(|cx| cx.set_global(super::super::processing::SignedInFromEu(true)));
@@ -9502,7 +9529,11 @@ mod tests {
                 .receive(),
         )
         .unwrap();
-        assert_eq!(fixture.setting("current_stt_provider").unwrap(), "anarlog");
+        assert_eq!(
+            fixture.setting("current_stt_provider").unwrap(),
+            "local_file"
+        );
+        assert_eq!(fixture.setting("current_stt_model").unwrap(), "local-file");
         assert_eq!(fixture.setting("current_llm_provider").unwrap(), "");
         assert_eq!(fixture.setting("current_llm_model"), None);
         fixture.shutdown();
@@ -10405,7 +10436,7 @@ mod tests {
         futures::executor::block_on(configure_paid(&services, "account", false)).unwrap();
         assert_eq!(
             fixture.setting("current_stt_provider").as_deref(),
-            Some("anarlog")
+            Some("local_file")
         );
         assert_eq!(
             fixture.setting("current_llm_provider").as_deref(),

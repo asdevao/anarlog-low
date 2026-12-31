@@ -131,6 +131,10 @@ pub async fn complete(
     shipping: Option<std::sync::Arc<anlg_desktop_identity::store_json::StoreJson>>,
 ) -> desktop_runtime::Result<desktop_runtime::SessionId> {
     let welcome = crate::product::local::data::complete_onboarding(runtime).await?;
+    // 本机版：引导不再有“使用本机 AI”按钮，Windows/Linux 完成引导时默认选本地 whisper.cpp。
+    if !cfg!(target_os = "macos") {
+        crate::log_err!(use_local_whisper(runtime).await);
+    }
     if let Some(store) = shipping {
         use crate::shipping_store::{DESKTOP, ONBOARDING_NEEDED, write};
         runtime
@@ -168,22 +172,20 @@ pub async fn import_shipping(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
+    // 本机版：账号/日历/导入引导不再显示，这些步骤只在测试和视图代码里出现。
+    #[allow(dead_code)]
     Permissions,
     Login,
+    #[allow(dead_code)]
     Calendar,
+    #[allow(dead_code)]
     Imports,
     Final,
 }
 
-pub fn steps(macos: bool) -> &'static [Step] {
-    const MACOS: &[Step] = &[
-        Step::Permissions,
-        Step::Login,
-        Step::Calendar,
-        Step::Imports,
-        Step::Final,
-    ];
-    if macos { MACOS } else { &MACOS[1..] }
+pub fn steps(_macos: bool) -> &'static [Step] {
+    // 本机版：跳过账号/日历/导入引导，两个平台都只保留最后一步。
+    &[Step::Final]
 }
 
 pub fn next(steps: &[Step], step: Step) -> Option<Step> {
@@ -531,23 +533,34 @@ async fn on_device_rows(
     if intelligence_disabled(runtime).await? {
         return Err(failure("Anarlog's AI features are turned off."));
     }
+    setting_rows(runtime, &ON_DEVICE).await
+}
+
+async fn setting_rows(
+    runtime: &desktop_runtime::RuntimeHandle,
+    table: &[(&str, &str)],
+) -> desktop_runtime::Result<Vec<Option<String>>> {
+    let table: Vec<(String, String)> = table
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    let placeholders = vec!["?"; table.len()].join(",");
+    let sql = format!("SELECT id, value_json FROM app_settings WHERE id IN ({placeholders})");
+    let keys = table.clone();
     let rows = runtime
-        .submit(|services| async move {
+        .submit(move |services| async move {
             services
                 .executor
                 .execute(
-                    "SELECT id, value_json FROM app_settings WHERE id IN (?,?,?,?,?)".into(),
-                    ON_DEVICE
-                        .iter()
-                        .map(|(key, _)| serde_json::json!(key))
-                        .collect(),
+                    sql.into(),
+                    keys.iter().map(|(key, _)| serde_json::json!(key)).collect(),
                 )
                 .await
                 .map_err(failure)
         })?
         .receive()
         .await?;
-    Ok(ON_DEVICE
+    Ok(table
         .iter()
         .map(|(key, _)| {
             rows.iter()
@@ -556,6 +569,47 @@ async fn on_device_rows(
                 .map(str::to_owned)
         })
         .collect())
+}
+
+// 本机版：Windows/Linux 首次运行默认用本地 whisper.cpp（模型在 Local models 里下载）。
+const LOCAL_EDITION_STT: [(&str, &str); 2] = [
+    ("current_stt_provider", "local_file"),
+    ("current_stt_model", "whisper-large-turbo"),
+];
+
+pub async fn use_local_whisper(
+    runtime: &desktop_runtime::RuntimeHandle,
+) -> desktop_runtime::Result<bool> {
+    if intelligence_disabled(runtime).await? {
+        return Ok(false);
+    }
+    let read = setting_rows(runtime, &LOCAL_EDITION_STT).await?;
+    let guard = serde_json::json!(["current_stt_provider", "current_stt_model"]).to_string();
+    runtime
+        .submit(move |services| async move {
+            let statements = LOCAL_EDITION_STT
+                .into_iter()
+                .zip(read)
+                .map(|((key, value), read)| anlg_db_execute::TransactionStatement {
+                    sql: "INSERT INTO app_settings (id,value_json,updated_at) SELECT ?1,?2,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE (SELECT value_json FROM app_settings WHERE id=?1) IS ?3 AND NOT EXISTS (SELECT 1 FROM managed_app_settings WHERE id IN (SELECT value FROM json_each(?4))) ON CONFLICT(id) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at".into(),
+                    params: vec![
+                        serde_json::json!(key),
+                        serde_json::json!(serde_json::json!(value).to_string()),
+                        serde_json::json!(read),
+                        serde_json::json!(guard),
+                    ],
+                    expected_rows_affected: Some(1),
+                })
+                .collect();
+            services
+                .executor
+                .execute_transaction(statements)
+                .await
+                .map_err(failure)?;
+            Ok(true)
+        })?
+        .receive()
+        .await
 }
 
 pub async fn use_on_device(
@@ -624,18 +678,32 @@ mod tests {
     }
 
     #[test]
-    fn only_macos_asks_for_permissions_and_later_steps_stay_hidden() {
-        assert_eq!(steps(true)[0], Step::Permissions);
-        assert_eq!(steps(false)[0], Step::Login);
-        assert_eq!(section(steps(false), Step::Permissions, Step::Login), None);
+    fn local_edition_first_run_selects_a_whisper_model_the_local_service_can_download() {
+        let [(_, provider), (_, model)] = LOCAL_EDITION_STT;
+        assert_eq!(provider, "local_file");
+        assert!(crate::product::provider_catalog::stt_models(provider).contains(&model));
+    }
+
+    #[test]
+    fn every_platform_shows_only_the_final_step() {
+        // 本机版：两个平台的引导都只剩最后一步，权限/登录步不再出现。
+        assert_eq!(steps(true), &[Step::Final][..]);
+        assert_eq!(steps(false), &[Step::Final][..]);
+        assert_eq!(section(steps(false), Step::Permissions, Step::Final), None);
         assert_eq!(next(steps(true), Step::Final), None);
-        let steps = steps(true);
+        let full = [
+            Step::Permissions,
+            Step::Login,
+            Step::Calendar,
+            Step::Imports,
+            Step::Final,
+        ];
         assert_eq!(
-            section(steps, Step::Permissions, Step::Calendar),
+            section(&full, Step::Permissions, Step::Calendar),
             Some(Section::Completed)
         );
         assert_eq!(
-            section(steps, Step::Final, Step::Calendar),
+            section(&full, Step::Final, Step::Calendar),
             Some(Section::Upcoming)
         );
     }

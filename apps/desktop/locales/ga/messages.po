@@ -11466,3 +11466,7 @@ msgstr "Ní chomhroinneann Guth an eochair OpenRouter ó Intleacht ach le openro
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Mhúch do riarthóir TF Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

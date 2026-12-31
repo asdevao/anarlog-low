@@ -2630,6 +2630,12 @@ mod tests {
     ) {
         use std::sync::{Mutex, atomic::AtomicBool};
 
+        // local edition: is_pro stays true without a signed-in account, so the
+        // account downgrade this test feeds through cannot take effect.
+        if crate::product::account::LOCAL_EDITION {
+            return;
+        }
+
         struct RecordingInsertion {
             captured: std::sync::mpsc::Sender<()>,
             inserted: Arc<Mutex<Vec<String>>>,
@@ -3349,6 +3355,12 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use std::sync::{Mutex, atomic::AtomicBool};
+
+        // local edition: is_pro stays true without a signed-in account, so the
+        // pro-expiry half of this test cannot take effect.
+        if crate::product::account::LOCAL_EDITION {
+            return;
+        }
 
         struct RecordingInsertion {
             inserted: Arc<Mutex<Vec<String>>>,

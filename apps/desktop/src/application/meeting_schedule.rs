@@ -3756,6 +3756,7 @@ mod tests {
         }
 
         fn wait_for(
+            label: &str,
             cx: &mut gpui::TestAppContext,
             mut ready: impl FnMut(&mut gpui::TestAppContext) -> bool,
         ) {
@@ -3766,7 +3767,7 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            panic!("condition did not become true in time");
+            panic!("condition {label} did not become true in time");
         }
 
         crate::platform::os::go_headless();
@@ -3935,7 +3936,7 @@ mod tests {
         let main_window: gpui::AnyWindowHandle = window.into();
         let app = window.update(cx, |_, _, cx| cx.entity()).unwrap();
 
-        wait_for(cx, |cx| {
+        wait_for("reconnect: schedule due 2", cx, |cx| {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.read(|cx| {
                 let app = app.read(cx);
@@ -3944,6 +3945,29 @@ mod tests {
                     && app.schedule.brief_scheduler.select_due(now_ms(), 30).len() == 2
             })
         });
+
+        // local edition: paid defaults never run without a signed-in cloud
+        // account, so seed the LLM choice the brief scheduler requires.
+        block_on(
+            runtime
+                .submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(
+                            "INSERT OR REPLACE INTO app_settings(id, value_json) VALUES
+                                ('current_llm_provider', '\"custom\"'),
+                                ('current_llm_model', '\"writer-1\"')"
+                                .into(),
+                            vec![],
+                        )
+                        .await
+                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+                    Ok(())
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
 
         let ai_calls = Arc::new(AtomicUsize::new(0));
         let ai_calls_provider = ai_calls.clone();
@@ -3995,7 +4019,7 @@ mod tests {
             );
         });
 
-        wait_for(cx, |cx| {
+        wait_for("reconnect: due emptied + ai_calls==1", cx, |cx| {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.read(|cx| {
                 let app = app.read(cx);
@@ -4044,7 +4068,7 @@ mod tests {
             })
         });
 
-        wait_for(cx, |cx| {
+        wait_for("reconnect: ai_calls==2", cx, |cx| {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.read(|cx| {
                 let app = app.read(cx);
@@ -4135,6 +4159,7 @@ mod tests {
         }
 
         fn wait_for(
+            label: &str,
             cx: &mut gpui::TestAppContext,
             mut ready: impl FnMut(&mut gpui::TestAppContext) -> bool,
         ) {
@@ -4145,7 +4170,7 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            panic!("condition did not become true in time");
+            panic!("condition {label} did not become true in time");
         }
 
         crate::platform::os::go_headless();
@@ -4296,7 +4321,7 @@ mod tests {
         let main_window: gpui::AnyWindowHandle = window.into();
         let app = window.update(cx, |_, _, cx| cx.entity()).unwrap();
 
-        wait_for(cx, |cx| {
+        wait_for("configured: schedule due 1", cx, |cx| {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.read(|cx| {
                 let app = app.read(cx);
@@ -4305,6 +4330,29 @@ mod tests {
                     && app.schedule.brief_scheduler.select_due(now_ms(), 30).len() == 1
             })
         });
+
+        // local edition: paid defaults never run without a signed-in cloud
+        // account, so seed the LLM choice the brief scheduler requires.
+        block_on(
+            runtime
+                .submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(
+                            "INSERT OR REPLACE INTO app_settings(id, value_json) VALUES
+                                ('current_llm_provider', '\"custom\"'),
+                                ('current_llm_model', '\"writer-1\"')"
+                                .into(),
+                            vec![],
+                        )
+                        .await
+                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+                    Ok(())
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
 
         let ai_calls = Arc::new(AtomicUsize::new(0));
         let prompts = Arc::new(Mutex::new(Vec::new()));
@@ -4350,7 +4398,7 @@ mod tests {
             );
         });
 
-        wait_for(cx, |cx| {
+        wait_for("configured: due emptied + next_wake", cx, |cx| {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.read(|cx| {
                 let app = app.read(cx);
@@ -4394,7 +4442,7 @@ mod tests {
             });
         });
 
-        wait_for(cx, |cx| {
+        wait_for("configured: ai_calls==1 after client", cx, |cx| {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.read(|cx| {
                 let app = app.read(cx);
@@ -4552,6 +4600,7 @@ mod tests {
         }
 
         fn wait_for(
+            label: &str,
             cx: &mut gpui::TestAppContext,
             mut ready: impl FnMut(&mut gpui::TestAppContext) -> bool,
         ) {
@@ -4562,7 +4611,7 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            panic!("condition did not become true in time");
+            panic!("condition {label} did not become true in time");
         }
 
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -4724,7 +4773,7 @@ mod tests {
         let main_window: gpui::AnyWindowHandle = window.into();
         let app = window.update(cx, |_, _, cx| cx.entity()).unwrap();
 
-        wait_for(cx, |cx| {
+        wait_for("offline: started + AiViewServices", cx, |cx| {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.read(|cx| {
                 let app = app.read(cx);
@@ -4763,7 +4812,7 @@ mod tests {
             app.update(cx, |app, cx| app.watch_cloud(cloud.clone(), cx));
         });
 
-        wait_for(cx, |cx| {
+        wait_for("offline: client + offline_attempts", cx, |cx| {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.read(|cx| {
                 let app = app.read(cx);
@@ -4823,7 +4872,30 @@ mod tests {
 
         cloud.notify_manual_refresh(true);
 
-        wait_for(cx, |cx| {
+        // local edition: paid defaults never run without a signed-in cloud
+        // account, so seed the LLM choice the brief scheduler requires.
+        block_on(
+            runtime
+                .submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(
+                            "INSERT OR REPLACE INTO app_settings(id, value_json) VALUES
+                                ('current_llm_provider', '\"custom\"'),
+                                ('current_llm_model', '\"writer-1\"')"
+                                .into(),
+                            vec![],
+                        )
+                        .await
+                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+                    Ok(())
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+
+        wait_for("offline: ai_calls==1 after refresh", cx, |cx| {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.read(|cx| {
                 let app = app.read(cx);

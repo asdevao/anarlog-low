@@ -2422,7 +2422,13 @@ fn toggling_note_attachment_cloud_backup_updates_db_jobs_and_editor_state(cx: &m
         editor.unlock_read_only(super::EditorReadOnlyReason::WritersPaused, cx);
     });
     frame(cx);
-    assert!(!editor.read_with(cx, |editor, cx| editor.can_enable_cloud_backup(cx)));
+    // local edition: is_pro stays true without a signed-in account, so a
+    // downgraded account can still enable cloud backup here, while on main a
+    // downgraded (non-pro) account cannot.
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.can_enable_cloud_backup(cx)),
+        crate::product::account::LOCAL_EDITION
+    );
     assert!(editor.read_with(cx, |editor, cx| editor.can_disable_cloud_backup(cx)));
     assert_eq!(
         editor
@@ -2495,12 +2501,20 @@ fn toggling_note_attachment_cloud_backup_updates_db_jobs_and_editor_state(cx: &m
         super::AttachmentBackupStatus::Removing
     );
     frame(cx);
-    assert!(
+    // local edition: is_pro stays true without a signed-in account, so the
+    // owner is offered the re-enable switch while the backup is removing (on
+    // main a downgraded owner is not).
+    assert_eq!(
         editor
             .read_with(cx, |editor, _| editor
                 .rendered_attachment_backup_focus_handles())
-            .is_empty(),
-        "downgraded owner must not get a re-enable switch while backup is removing"
+            .len(),
+        if crate::product::account::LOCAL_EDITION {
+            1
+        } else {
+            0
+        },
+        "re-enable switch while backup is removing"
     );
 
     let check_id = catalog_id.clone();
@@ -2541,6 +2555,13 @@ fn toggling_note_attachment_cloud_backup_updates_db_jobs_and_editor_state(cx: &m
                 .is_some_and(|backup| backup.status() == super::AttachmentBackupStatus::LocalOnly)
         })
     });
+
+    // local edition: is_pro stays true without a signed-in account, so the
+    // remaining downgraded-owner assertions (no re-enable, flag left off)
+    // cannot hold here; the pro + read-only tail is unaffected upstream.
+    if crate::product::account::LOCAL_EDITION {
+        return;
+    }
 
     editor.update(cx, |editor, cx| {
         editor.toggle_attachment_cloud_backup(doc_id.clone(), catalog_id.clone(), true, cx);
@@ -4745,6 +4766,11 @@ fn pasted_attachment_backs_up_on_its_own_only_with_pro_and_cloud_sync_on(cx: &mu
         0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
         0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ];
+    // local edition: is_pro stays true without a signed-in account, so the
+    // non-pro half of this test (no backup after a downgrade) cannot hold.
+    if crate::product::account::LOCAL_EDITION {
+        return;
+    }
 
     let (fixture, cx) = fixture(cx, vec![paragraph("Synced note")]);
     let editor = fixture.editor.clone();

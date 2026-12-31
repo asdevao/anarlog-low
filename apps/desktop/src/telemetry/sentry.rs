@@ -63,6 +63,10 @@ fn parse_dsn(raw: Option<&str>) -> Option<::sentry::types::Dsn> {
 }
 
 pub(super) fn init(channel: Option<Channel>) -> Option<::sentry::ClientInitGuard> {
+    // 本机版：不构造 Sentry 客户端。
+    if super::DISABLED {
+        return None;
+    }
     let channel = channel?;
     if std::env::var_os("ANARLOG_DISABLE_SENTRY").is_some() {
         return None;
@@ -1378,8 +1382,23 @@ pub(super) mod tests {
                 watch.unsubscribe().await.unwrap();
                 snapshot
             };
-            let snapshot = read().await;
+            let mut snapshot = read().await;
             super::super::apply_consent(&snapshot);
+            // local edition: crash reporting follows telemetry consent, which
+            // defaults to off, so opt telemetry in first to cover the same
+            // on→off transition this test has always checked.
+            if !super::super::crash_reporting_enabled() {
+                let opt_in = crate::product::settings::save(
+                    &settings,
+                    "telemetry_consent".into(),
+                    snapshot["telemetry_consent"].clone(),
+                    json!(true),
+                )
+                .unwrap();
+                opt_in.receive().await.unwrap();
+                snapshot = read().await;
+                super::super::apply_consent(&snapshot);
+            }
             ::sentry::capture_message("before_opt_out", ::sentry::Level::Error);
 
             let saved = crate::product::settings::save(

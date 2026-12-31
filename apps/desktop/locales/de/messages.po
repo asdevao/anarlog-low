@@ -12512,3 +12512,7 @@ msgstr "Das Ergebnis überschreitet 16 MiB"
 #: src/application/startup.rs
 msgid "Email {name}"
 msgstr "E-Mail an {name}"
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

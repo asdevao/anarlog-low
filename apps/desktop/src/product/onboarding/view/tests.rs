@@ -153,6 +153,15 @@ fn settings_retry_translates_the_pane_with_the_button() {
     }
 }
 
+// 本机版：steps() 现在只剩最后一步，测试里用完整步骤列表继续覆盖权限/登录区的渲染。
+const FULL_STEPS: &[Step] = &[
+    Step::Permissions,
+    Step::Login,
+    Step::Calendar,
+    Step::Imports,
+    Step::Final,
+];
+
 #[test]
 fn untrusted_accessibility_opens_settings_and_advances_when_granted() {
     let directory = tempfile::tempdir().unwrap();
@@ -182,7 +191,7 @@ fn untrusted_accessibility_opens_settings_and_advances_when_granted() {
         },
     );
     window.update_view(|view, _, cx| {
-        view.steps = steps(true);
+        view.steps = FULL_STEPS;
         view.current = Step::Permissions;
         view.live = true;
         view.refresh_permissions(cx);
@@ -273,7 +282,7 @@ fn permissions_window(
                 window,
                 cx,
             );
-            view.steps = steps(true);
+            view.steps = FULL_STEPS;
             view
         },
     )

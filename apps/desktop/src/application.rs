@@ -2363,16 +2363,13 @@ impl ApplicationView {
 
     fn open_onboarding_if_needed(&mut self, cx: &mut Context<Self>) {
         let runtime = self.runtime.clone();
-        let window = self.window;
-        cx.spawn(async move |this, cx| {
+        let shipping = crate::shipping_store::ShippingStore::get(cx);
+        cx.spawn(async move |_this, _cx| {
             let key = crate::product::onboarding::NEEDED_KEY.into();
             let stored = crate::product::local::data::setting_value(&runtime, key).await;
             if stored.is_ok_and(|value| crate::product::onboarding::needed(value.as_ref())) {
-                let _ = cx.update_window(window, |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        this.open_product(ProductRoute::Onboarding, window, cx)
-                    })
-                });
+                // 本机版：不弹账号/日历/导入引导窗口，直接创建欢迎笔记并写 onboarding_needed=false。
+                crate::log_err!(crate::product::onboarding::complete(&runtime, shipping).await);
             }
         })
         .detach();

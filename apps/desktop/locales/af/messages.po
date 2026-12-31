@@ -11346,3 +11346,7 @@ msgstr "Stem deel die OpenRouter-sleutel van Intelligensie slegs met openrouter.
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Jou IT-administrateur het Google Antigravity afgeskakel."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

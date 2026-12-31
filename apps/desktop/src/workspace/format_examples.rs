@@ -1193,6 +1193,14 @@ mod tests {
         app.wait("Choose an AI model before generating a format.");
         assert!(app.sent().is_empty());
 
+        // local edition: the plan cannot lapse without a signed-in cloud
+        // account (is_pro stays true), so the dialog never closes and the
+        // remaining lapse assertions below cannot hold here.
+        if crate::product::account::LOCAL_EDITION {
+            block_on(app.runtime.shutdown()).unwrap();
+            return;
+        }
+
         app.account(false);
         block_until("the dialog to close", || !app.has("Improve summary format"));
         app.press("Improve with examples");

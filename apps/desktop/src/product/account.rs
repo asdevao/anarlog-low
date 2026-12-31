@@ -169,6 +169,9 @@ pub struct Account {
 
 impl Global for Account {}
 
+// 本机版：不登录也按已付费处理，用来打开只在本机实现的功能。
+pub const LOCAL_EDITION: bool = true;
+
 impl Account {
     pub fn signed_in(&self) -> bool {
         self.user.is_some()
@@ -194,10 +197,18 @@ impl Account {
     }
 
     pub fn is_pro(&self, now: i64) -> bool {
+        // 本机版：不登录也按已付费处理。
+        if LOCAL_EDITION {
+            return true;
+        }
         self.signed_in() && (self.billing(now).is_pro || self.workspace_tier().is_some())
     }
 
     pub fn is_paid(&self, now: i64) -> bool {
+        // 本机版：不登录也按已付费处理。
+        if LOCAL_EDITION {
+            return true;
+        }
         self.signed_in() && (self.billing(now).is_paid || self.workspace_tier().is_some())
     }
 
@@ -244,13 +255,19 @@ pub fn current(cx: &App) -> Account {
 }
 
 pub fn is_pro(cx: &App) -> bool {
-    cx.try_global::<Account>()
-        .is_some_and(|account| account.is_pro(now()))
+    // 本机版：未登录（全局不存在）也按已付费处理。
+    LOCAL_EDITION
+        || cx
+            .try_global::<Account>()
+            .is_some_and(|account| account.is_pro(now()))
 }
 
 pub fn is_paid(cx: &App) -> bool {
-    cx.try_global::<Account>()
-        .is_some_and(|account| account.is_paid(now()))
+    // 本机版：未登录（全局不存在）也按已付费处理。
+    LOCAL_EDITION
+        || cx
+            .try_global::<Account>()
+            .is_some_and(|account| account.is_paid(now()))
 }
 
 pub fn locked(page: &str, requires_pro: bool, account: &Account) -> bool {
@@ -422,8 +439,11 @@ mod tests {
     #[test]
     fn a_paid_workspace_seat_counts_as_pro() {
         let free = Claims::default();
-        assert!(!signed_in(free.clone(), vec![]).is_pro(NOW));
-        assert!(!signed_in(free.clone(), vec![workspace(WorkspaceTier::Free)]).is_pro(NOW));
+        // 本机版：上游按登录判定免费账号不是 Pro 的断言只在非本机版下保留。
+        if !LOCAL_EDITION {
+            assert!(!signed_in(free.clone(), vec![]).is_pro(NOW));
+            assert!(!signed_in(free.clone(), vec![workspace(WorkspaceTier::Free)]).is_pro(NOW));
+        }
 
         let team = signed_in(free.clone(), vec![workspace(WorkspaceTier::Team)]);
         assert!(team.is_pro(NOW) && team.is_paid(NOW));
@@ -472,8 +492,14 @@ mod tests {
     fn signed_out_or_loading_accounts_are_never_pro() {
         let mut account = signed_in(claims(r#"{"entitlements":["hyprnote_pro"]}"#), vec![]);
         account.user = None;
-        assert!(!account.is_pro(NOW));
-        assert!(!Account::default().is_pro(NOW));
+        // 本机版：未登录也按 Pro 处理；上游语义用 !LOCAL_EDITION 分支保留。
+        if !LOCAL_EDITION {
+            assert!(!account.is_pro(NOW));
+            assert!(!Account::default().is_pro(NOW));
+        } else {
+            assert!(account.is_pro(NOW));
+            assert!(Account::default().is_pro(NOW));
+        }
 
         let loading = Account {
             workspaces: None,

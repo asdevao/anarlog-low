@@ -11351,3 +11351,7 @@ msgstr "Ne vez rannet alc'hwez OpenRouter an Naouegezh gant ar Vouezh nemet evit
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Diweredekaet eo bet Google Antigravity gant ho merour IT."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

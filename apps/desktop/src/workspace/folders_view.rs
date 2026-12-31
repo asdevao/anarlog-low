@@ -1577,7 +1577,9 @@ impl FoldersView {
                         div()
                             .flex()
                             .items_center()
-                            .child(
+                            // local edition: sharing needs the hosted service, so the
+                            // folder share button is hidden.
+                            .children((!crate::product::account::LOCAL_EDITION).then(|| {
                                 ghost_icon_button("folder-share", "Share08Icon", colors)
                                     .a11y_button(share.text)
                                     .a11y_language(share.locale)
@@ -1586,8 +1588,8 @@ impl FoldersView {
                                     .on_key_down(step_focus)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.share(window, cx);
-                                    })),
-                            )
+                                    }))
+                            }))
                             .child(
                                 ghost_icon_button("folder-actions", "MoreHorizontalIcon", colors)
                                     .a11y_button(more.text)

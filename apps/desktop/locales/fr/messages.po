@@ -11637,3 +11637,7 @@ msgstr "Voix ne partage la clé OpenRouter d'Intelligence qu'avec openrouter.ai,
 #: src/meeting/antigravity.rs
 msgid "Your IT administrator turned off Google Antigravity."
 msgstr "Votre administrateur informatique a désactivé Google Antigravity."
+
+#: src/workspace/open_note/summary.rs
+msgid "Add your own LLM API key to generate a summary from this transcript."
+msgstr "Add your own LLM API key to generate a summary from this transcript."

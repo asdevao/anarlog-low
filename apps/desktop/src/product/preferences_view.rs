@@ -2084,13 +2084,24 @@ mod tests {
         view.update(cx, |view, cx| {
             view.save_recording_shortcut("Control+Alt+Space".into(), cx)
         });
-        settle(cx, |cx| {
-            view.read_with(cx, |view, cx| !view.has_unsaved(cx))
-        });
-        view.read_with(cx, |view, cx| {
-            assert_eq!(view.text("recording_shortcut"), "Control+Alt+Space");
-            assert!(!invalid(cx));
-        });
+        // local edition: is_pro is true without a signed-in account, so a
+        // recording shortcut that matches the dictation shortcut is rejected
+        // right away (that allowed phase needs a non-pro account).
+        if crate::product::account::LOCAL_EDITION {
+            cx.run_until_parked();
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.text("recording_shortcut"), "");
+                assert!(invalid(cx));
+            });
+        } else {
+            settle(cx, |cx| {
+                view.read_with(cx, |view, cx| !view.has_unsaved(cx))
+            });
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.text("recording_shortcut"), "Control+Alt+Space");
+                assert!(!invalid(cx));
+            });
+        }
 
         view.update(cx, |view, cx| {
             view.save_recording_shortcut("Control+Alt+KeyR".into(), cx)

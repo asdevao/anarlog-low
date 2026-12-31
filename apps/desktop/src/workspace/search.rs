@@ -251,6 +251,9 @@ pub fn rows_for_locale(
         .iter()
         .copied()
         .chain([SETTINGS])
+        // local edition: the Account group pages are hosted-service billing pages
+        // (the plan page renders an empty body), so hide them from search as well.
+        .filter(|page| !(crate::product::account::LOCAL_EDITION && page.group == "Account"))
         .filter(|page| {
             if empty {
                 page.id == SETTINGS.id || opens_workspace(*page)
@@ -464,7 +467,7 @@ mod tests {
                 "page:calendar",
                 "page:contacts",
                 "page:templates",
-                "page:automations",
+                // local edition: the automations page was removed from the workspace.
                 "page:settings",
                 "gap",
                 "--All Notes",
@@ -480,7 +483,8 @@ mod tests {
             "pages open a new tab"
         );
         assert_eq!(
-            rows[12].destination(),
+            // local edition: one page row fewer, so the first note moved up.
+            rows[11].destination(),
             Some((Route::Session(SessionId("a".into())), false))
         );
     }
@@ -493,14 +497,20 @@ mod tests {
             ("account and billing", "profile"),
             ("account and billing", "plan"),
             ("permissions", "privacy"),
-            ("notes and sync", "sync"),
+            // local edition: the sync page was removed from the workspace.
             ("developers", "developers"),
             ("transcription", "transcription"),
             ("voice", "transcription"),
             ("dictionary", "transcription"),
             ("Intelligence", "intelligence"),
             ("summaries and chat", "intelligence"),
-        ] {
+        ]
+        .into_iter()
+        .filter(|(_, page)| {
+            // local edition: the Account group pages are hidden from workspace search.
+            !(crate::product::account::LOCAL_EDITION
+                && crate::product::navigation::page(page).group == "Account")
+        }) {
             let found = rows(&library(), &[], query);
             assert!(
                 found
@@ -515,25 +525,47 @@ mod tests {
     fn query_matches_page_labels_groups_and_hints_before_notes_by_title() {
         let recent = [SessionId("a".into())];
         assert_eq!(
+            // local edition: the sync page was removed, so only the note
+            // matches by title.
             outline(&rows(&library(), &recent, "SYNC")),
-            [
-                "Go to",
-                "page:sync",
-                "gap",
-                "--Recent",
-                "Weekly product sync"
-            ]
+            if crate::product::account::LOCAL_EDITION {
+                vec!["Recent".to_string(), "Weekly product sync".to_string()]
+            } else {
+                vec![
+                    "Go to".to_string(),
+                    "page:sync".to_string(),
+                    "gap".to_string(),
+                    "--Recent".to_string(),
+                    "Weekly product sync".to_string(),
+                ]
+            }
         );
         assert_eq!(
+            // local edition: the sync page is gone and no note title contains
+            // " sync " with those spaces, so nothing matches.
             outline(&rows(&library(), &recent, " sync ")),
-            ["Go to", "page:sync"]
+            if crate::product::account::LOCAL_EDITION {
+                vec![]
+            } else {
+                vec!["Go to".to_string(), "page:sync".to_string()]
+            }
         );
         assert_eq!(
             outline(&rows(&library(), &recent, "roadmap")),
             ["All Notes", "Shared roadmap"]
         );
         let settings = rows(&library(), &[], "settings");
-        assert_eq!(settings.iter().filter(|row| row.selectable()).count(), 19);
+        // local edition: the sync/team/automations pages were removed and the
+        // Account group pages are hidden from search.
+        let selectable_pages = if crate::product::account::LOCAL_EDITION {
+            13
+        } else {
+            19
+        };
+        assert_eq!(
+            settings.iter().filter(|row| row.selectable()).count(),
+            selectable_pages
+        );
         assert_eq!(
             settings[1].destination(),
             Some((Route::Settings("app".into()), true))
@@ -811,17 +843,24 @@ mod tests {
     #[test]
     fn keyboard_moves_like_cmdk_without_wrapping() {
         let rows = rows(&library(), &[SessionId("c".into())], "");
+        // local edition: the Account group pages are hidden from search, so the
+        // rows after the "Go to" group shift up by one page.
+        let (group_start, last) = if crate::product::account::LOCAL_EDITION {
+            (11, 13)
+        } else {
+            (12, 14)
+        };
         let first = step(&rows, None, Move::Next);
         assert_eq!(first, Some(1));
         assert_eq!(step(&rows, first, Move::Previous), first);
         assert_eq!(step(&rows, first, Move::Next), Some(4));
-        assert_eq!(step(&rows, Some(4), Move::NextGroup), Some(12));
-        assert_eq!(step(&rows, Some(12), Move::PreviousGroup), Some(4));
+        assert_eq!(step(&rows, Some(4), Move::NextGroup), Some(group_start));
+        assert_eq!(step(&rows, Some(group_start), Move::PreviousGroup), Some(4));
         assert_eq!(step(&rows, Some(4), Move::PreviousGroup), Some(1));
-        assert_eq!(step(&rows, Some(14), Move::NextGroup), Some(14));
-        assert_eq!(step(&rows, Some(4), Move::Last), Some(14));
-        assert_eq!(step(&rows, Some(14), Move::Next), Some(14));
-        assert_eq!(step(&rows, Some(14), Move::First), Some(1));
+        assert_eq!(step(&rows, Some(last), Move::NextGroup), Some(last));
+        assert_eq!(step(&rows, Some(4), Move::Last), Some(last));
+        assert_eq!(step(&rows, Some(last), Move::Next), Some(last));
+        assert_eq!(step(&rows, Some(last), Move::First), Some(1));
     }
 
     #[test]

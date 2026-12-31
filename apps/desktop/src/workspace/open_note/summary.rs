@@ -1806,11 +1806,19 @@ impl NoteView {
 
     fn config_error(&self, colors: Theme, cx: &mut Context<Self>) -> AnyElement {
         let heading = crate::i18n::t_resolved("Set up AI summaries", cx);
-        let description = crate::i18n::t_resolved(
-            "Start a Pro trial or add your own LLM API key to generate a summary from this transcript.",
-            cx,
-        );
-        let get_pro = crate::i18n::t_resolved("Get Pro", cx);
+        // local edition: there is no Pro trial to start, so the card only mentions
+        // adding your own API key.
+        let description = if crate::product::account::LOCAL_EDITION {
+            crate::i18n::t_resolved(
+                "Add your own LLM API key to generate a summary from this transcript.",
+                cx,
+            )
+        } else {
+            crate::i18n::t_resolved(
+                "Start a Pro trial or add your own LLM API key to generate a summary from this transcript.",
+                cx,
+            )
+        };
         let add_key = crate::i18n::t_resolved("Add API key", cx);
         centered()
             .min_h(px(504.))
@@ -1854,16 +1862,21 @@ impl NoteView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        Button::new("summary-get-pro", ButtonVariant::Primary, &colors)
-                            .large()
-                            .label(get_pro.text)
-                            .a11y_language(get_pro.locale)
-                            .shadow_none()
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(WorkspaceEvent::Product(ProductRoute::Billing))
-                            })),
-                    )
+                    // local edition: "Get Pro" opens the hosted checkout, which the
+                    // local edition never uses, so only the API-key button remains.
+                    .when(!crate::product::account::LOCAL_EDITION, |view| {
+                        let get_pro = crate::i18n::t_resolved("Get Pro", cx);
+                        view.child(
+                            Button::new("summary-get-pro", ButtonVariant::Primary, &colors)
+                                .large()
+                                .label(get_pro.text)
+                                .a11y_language(get_pro.locale)
+                                .shadow_none()
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(WorkspaceEvent::Product(ProductRoute::Billing))
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("summary-api-key", ButtonVariant::Outline, &colors)
                             .text_color(colors.foreground)

@@ -854,6 +854,9 @@ impl ProductPane {
             .copied()
             .filter(|page| navigation::in_sidebar(*page))
             .filter(|page| searching || page.id != "profile")
+            // local edition: the Account group is billing/referral pages for the hosted
+            // service, which the local edition never uses, so drop the whole group.
+            .filter(|page| !(account::LOCAL_EDITION && page.group == "Account"))
             .filter(|page| navigation::matches(*page, &query, locale))
         {
             match groups.iter_mut().find(|(group, _)| *group == page.group) {
@@ -960,7 +963,10 @@ impl ProductPane {
             })
             .children(groups.into_iter().map(|(group, pages)| {
                 let group_label = crate::i18n::t_resolved(group, cx);
-                let identity = (group == "Account" && !searching)
+                let identity = (group == "Account"
+                    && !searching
+                    // local edition: the unsigned sidebar row is the sign-in button, so hide it.
+                    && (account.signed_in() || !account::LOCAL_EDITION))
                     .then(|| self.identity_row(&account, colors, surface, cx));
                 div()
                     .id(group)
@@ -1801,13 +1807,16 @@ mod tests {
                 "imports",
                 "page-link-imports",
             ),
-            (
-                ProductRoute::Integrations,
-                "developers",
-                "automations",
-                "page-link-automations",
-            ),
+            // local edition: the automations page is gone from the integrations hub.
         ] {
+            let (route, hub, link, selector) =
+                if crate::product::account::LOCAL_EDITION && (hub == "plan" || link == "crm") {
+                    // local edition: the plan page renders no referral links and the CRM
+                    // link is hidden, so those hub cases have nothing to click.
+                    continue;
+                } else {
+                    (route, hub, link, selector)
+                };
             let (pane, cx) = cx.add_window_view(|window, cx| {
                 ProductPane::new(
                     LaneContext {
@@ -1894,7 +1903,11 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("integrations-advanced").is_some());
+        // local edition: the hosted Cloud API section is hidden, so its fold never renders.
+        assert_eq!(
+            cx.debug_bounds("integrations-advanced").is_some(),
+            !account::LOCAL_EDITION
+        );
 
         pane.update(cx, |pane, cx| {
             pane.search
@@ -2077,6 +2090,12 @@ mod tests {
 
         use crate::{test_support::block_until, ui::a11y::TestA11yWindow};
 
+        // local edition: is_pro stays true without a signed-in account, so the
+        // lapse this test simulates cannot take effect.
+        if crate::product::account::LOCAL_EDITION {
+            return;
+        }
+
         let directory = tempfile::tempdir().unwrap();
         let (runtime, ready) = RuntimeHandle::start(Profile {
             database: directory.path().join("library.sqlite"),
@@ -2204,7 +2223,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_settings_keep_sync_sign_in_and_the_profile_name_in_view() {
+    fn narrow_settings_keep_the_profile_name_in_view() {
         use crate::{test_support::block_until, ui::a11y::TestA11yWindow};
         use gpui::Role;
 
@@ -2223,7 +2242,7 @@ mod tests {
                     LaneContext {
                         runtime: pane_runtime,
                     },
-                    ProductRoute::CloudSync,
+                    ProductRoute::Account,
                     window,
                     cx,
                 )
@@ -2233,9 +2252,20 @@ mod tests {
             block_until(name, || window.draw_tree().try_find(role, name).is_some());
             window.draw_tree().find(role, name).raw().bounds().unwrap()
         };
-        assert!(bounds(Role::Button, "Sign in").x1 <= 480.);
-        window.update_view(|pane, _, cx| pane.select_page(navigation::page("profile"), cx));
         assert!(bounds(Role::TextInput, "Name").width() >= 100.);
+        // local edition: unsigned, so the profile page has no sign-in button.
+        assert!(
+            window
+                .draw_tree()
+                .try_find(Role::Button, "Sign in")
+                .is_none()
+        );
+        assert!(
+            window
+                .draw_tree()
+                .try_find(Role::Button, "Get started")
+                .is_none()
+        );
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 
@@ -2287,8 +2317,7 @@ mod tests {
             },
         );
         for (page, name, lines) in [
-            ("sync", "Sync now", 1.),
-            ("sync", "Add device", 1.),
+            // local edition: the sync page is gone, so only the profile rows are checked.
             ("profile", "Edit in Contacts", 1.),
             ("profile", "Manage sign-in methods", 2.),
         ] {
