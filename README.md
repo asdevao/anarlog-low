@@ -76,15 +76,7 @@ cargo build --locked --release -p desktop-gpui
 | 数据目录 | `%USERPROFILE%\.anarlog-gpui-sandbox`（数据库 `library.sqlite`、录音文件 `vault\`、搜索索引）。卸载时删除这个目录即可 |
 | `--profile <目录>` | 命令行参数，指定另一个数据目录，用来隔离测试数据 |
 
-## 6. 已知限制
-
-- 只在一台 Windows 11 电脑上测试过，macOS 和 Linux 没有验证。
-- 可执行文件没有数字签名，也没有在全新的 Windows 系统上验证过。
-- 日志里偶尔出现、尚未修复的问题：停止录音时 `capture_finish_failed`；搜索索引写入报“拒绝访问 (os error 5)”；窗口句柄无效的错误提示。这些不影响录音和转写结果。
-- 麦克风使用情况（哪些程序正在使用麦克风）在 Windows 上读取失败，属于显示信息，不影响录音。
-- Release 里的两个第三方服务接入没有公开源码，也没有服务方的授权说明，可能随时失效。
-
-## 7. 开发
+## 6. 开发
 
 ```powershell
 cd apps\desktop
@@ -96,6 +88,6 @@ cargo fmt --check
 
 推送和拉取请求时 GitHub Actions 会运行代码格式检查、前端检查、工作流安全扫描，以及 Windows 和 Linux 上的桌面程序编译检查（`.github/workflows/desktop.yaml`）。
 
-## 8. 许可证
+## 7. 许可证
 
 MIT，版权声明属于上游作者 Fastrepl, Inc.，见 [LICENSE](LICENSE)。上游 `enterprise/` 目录及其商业许可（`LICENSE.enterprise`）不包含在本仓库中。
