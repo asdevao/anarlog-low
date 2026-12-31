@@ -248,13 +248,28 @@ fn native_error(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::Failed(error.to_string().into())
 }
 
+/// Text for a failed native registration. global-hotkey's own message for
+/// an occupied combination prints its internal HotKey value, so the
+/// combination is named here the way the user entered it.
+fn registration_error(accelerator: &str, error: &global_hotkey::Error) -> String {
+    match error {
+        global_hotkey::Error::AlreadyRegistered(_) => {
+            format!("{accelerator} is already registered by another application")
+        }
+        _ => format!("{accelerator}: {error}"),
+    }
+}
+
 impl HotKeyBackend {
     fn replace(&mut self, bindings: &[Shortcut]) -> Result<()> {
         let mut desired = HashMap::new();
         for binding in bindings {
             let hotkey = HotKey::from_str(&binding.accelerator).map_err(native_error)?;
             if desired
-                .insert(hotkey.id(), (hotkey, binding.id.clone()))
+                .insert(
+                    hotkey.id(),
+                    (hotkey, binding.id.clone(), binding.accelerator.to_string()),
+                )
                 .is_some()
             {
                 return Err(ServiceError::Failed(
@@ -264,12 +279,12 @@ impl HotKeyBackend {
         }
         let mut routes = self.routes.lock().map_err(native_error)?;
         let mut added = Vec::new();
-        for (id, (hotkey, name)) in &desired {
+        for (id, (hotkey, name, accelerator)) in &desired {
             if self.active.contains_key(id) {
                 continue;
             }
             if let Err(error) = self.manager.register(*hotkey) {
-                let mut errors = vec![error.to_string()];
+                let mut errors = vec![registration_error(accelerator, &error)];
                 for hotkey in added {
                     match self.manager.unregister(hotkey) {
                         Ok(()) => {
@@ -296,7 +311,7 @@ impl HotKeyBackend {
             self.active.remove(&hotkey.id());
             routes.remove(&hotkey.id());
         }
-        for (id, (_, name)) in desired {
+        for (id, (_, name, _)) in desired {
             routes.insert(id, name);
         }
         Ok(())
@@ -1805,6 +1820,25 @@ mod tests {
         BindError, BoxFuture, BoxStream, PortalBackend, PortalBinding, PortalClient, PortalSession,
         PortalSignal, PortalTimeouts,
     };
+
+    #[test]
+    fn registration_error_names_the_combination() {
+        let occupied = HotKey::from_str("Control+Escape").unwrap();
+        assert_eq!(
+            registration_error(
+                "Control+Escape",
+                &global_hotkey::Error::AlreadyRegistered(occupied),
+            ),
+            "Control+Escape is already registered by another application"
+        );
+        assert_eq!(
+            registration_error(
+                "Control+KeyM",
+                &global_hotkey::Error::FailedToRegister("access denied".into()),
+            ),
+            "Control+KeyM: Unable to register hotkey: access denied"
+        );
+    }
 
     #[derive(Default)]
     struct Host(Vec<Shortcut>);

@@ -63,7 +63,7 @@ pub trait Shortcuts {
 const SHORTCUT_ID: &str = "dictation";
 const PORTAL_SHORTCUT_PREFIX: &str = "dictation-trigger-";
 pub(crate) const CANCEL_ID: &str = "dictation-cancel";
-const MODIFIED_CANCEL_ID: &str = "dictation-cancel-modified";
+pub(crate) const MODIFIED_CANCEL_ID: &str = "dictation-cancel-modified";
 
 fn is_dictation_id(id: &str) -> bool {
     id == SHORTCUT_ID || id.starts_with(PORTAL_SHORTCUT_PREFIX)
@@ -125,7 +125,18 @@ pub(crate) fn assigned_trigger(shortcuts: &[BoundShortcut], binding_id: &str) ->
         .map(str::to_owned)
 }
 
-pub(crate) fn bindings(shortcut: Option<&str>, active: bool) -> Vec<Shortcut> {
+/// Bindings for native (RegisterHotKey-style) shortcut backends.
+///
+/// While dictation is active, `Escape` always cancels. With
+/// `modified_cancel` the dictation shortcut's modifiers are added as a
+/// second cancel binding (`<modifiers>+Escape`), so the cancel key still
+/// works while a modifier is held; that second binding is optional because
+/// another application may already own the combination.
+pub(crate) fn bindings(
+    shortcut: Option<&str>,
+    active: bool,
+    modified_cancel: bool,
+) -> Vec<Shortcut> {
     let binding = |id: &str, accelerator: String| Shortcut {
         id: id.into(),
         accelerator: accelerator.into(),
@@ -138,7 +149,9 @@ pub(crate) fn bindings(shortcut: Option<&str>, active: bool) -> Vec<Shortcut> {
     }
     if active {
         bindings.push(binding(CANCEL_ID, "Escape".into()));
-        if let Some((modifiers, _)) = registered.and_then(|shortcut| shortcut.rsplit_once('+')) {
+        if modified_cancel
+            && let Some((modifiers, _)) = registered.and_then(|shortcut| shortcut.rsplit_once('+'))
+        {
             bindings.push(binding(MODIFIED_CANCEL_ID, format!("{modifiers}+Escape")));
         }
     }
@@ -548,24 +561,50 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            ids(bindings(Some("Control+Alt+Space"), false)),
+            ids(bindings(Some("Control+Alt+Space"), false, true)),
             ["dictation=Control+Alt+Space"]
         );
         assert_eq!(
-            ids(bindings(Some("Control+Alt+Space"), true)),
+            ids(bindings(Some("Control+Alt+Space"), true, true)),
             [
                 "dictation=Control+Alt+Space",
                 "dictation-cancel=Escape",
                 "dictation-cancel-modified=Control+Alt+Escape"
             ]
         );
-        assert!(bindings(None, false).is_empty());
-        for binding in bindings(Some("Control+Alt+Space"), true) {
+        assert!(bindings(None, false, true).is_empty());
+        for binding in bindings(Some("Control+Alt+Space"), true, true) {
             assert!(HotKey::from_str(&binding.accelerator).is_ok());
         }
         if cfg!(target_os = "macos") {
-            assert_eq!(ids(bindings(Some("Fn"), true)), ["dictation-cancel=Escape"]);
+            assert_eq!(
+                ids(bindings(Some("Fn"), true, true)),
+                ["dictation-cancel=Escape"]
+            );
         }
+    }
+
+    #[test]
+    fn cancel_binding_with_modifiers_is_optional() {
+        let ids = |bindings: Vec<Shortcut>| {
+            bindings
+                .into_iter()
+                .map(|binding| format!("{}={}", binding.id, binding.accelerator))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(bindings(Some("Control+KeyM"), true, false)),
+            ["dictation=Control+KeyM", "dictation-cancel=Escape"]
+        );
+        assert_eq!(
+            ids(bindings(Some("Control+KeyM"), true, true)),
+            [
+                "dictation=Control+KeyM",
+                "dictation-cancel=Escape",
+                "dictation-cancel-modified=Control+Escape"
+            ]
+        );
+        assert_eq!(ids(bindings(None, true, true)), ["dictation-cancel=Escape"]);
     }
 
     #[test]

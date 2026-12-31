@@ -18,7 +18,7 @@ use gpui::{
 
 use crate::{
     dictation::shortcut::{
-        assigned_trigger, bindings as dictation_bindings, native_only,
+        MODIFIED_CANCEL_ID, assigned_trigger, bindings as dictation_bindings, native_only,
         portal_bindings as dictation_portal_bindings,
     },
     platform::shortcuts::{
@@ -330,6 +330,12 @@ pub struct ShortcutHub<B> {
     record_gate: Option<Arc<Mutex<Option<Arc<str>>>>>,
     dictation_shortcut: Option<String>,
     dictation_active: bool,
+    /// `<modifiers>+Escape` (the dictation shortcut's modifiers) is
+    /// registered as a second cancel binding while dictation is active.
+    /// Another application may own that combination; when registration
+    /// fails because of it the binding is dropped and only `Escape`
+    /// remains, until the dictation shortcut changes.
+    dictation_cancel_modified: bool,
     dictation_configured: Option<Arc<AtomicBool>>,
     /// Windows keyboard-hook fallback: the recording binding whose
     /// registration failed and is therefore triggered by the low-level
@@ -356,6 +362,7 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             record_gate,
             dictation_shortcut: None,
             dictation_active: false,
+            dictation_cancel_modified: true,
             dictation_configured,
             #[cfg(target_os = "windows")]
             hook_fallback_shortcut: None,
@@ -449,9 +456,46 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             all.extend(dictation_bindings(
                 self.dictation_shortcut.as_deref(),
                 self.dictation_active,
+                self.dictation_cancel_modified,
             ));
         }
         Ok(all)
+    }
+
+    /// Applies `bindings`; when the list contains the optional cancel
+    /// binding `<modifiers>+Escape` and the backend rejects the list, the
+    /// registration is retried once without that binding so an occupied
+    /// combination does not take the dictation shortcut down with it.
+    fn replace_with_optional_cancel(
+        &mut self,
+        bindings: Vec<Shortcut>,
+        force: bool,
+    ) -> Result<ReplaceOutcome> {
+        let error = match self.backend.replace_with_outcome(&bindings, force) {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) => error,
+        };
+        if !bindings
+            .iter()
+            .any(|binding| binding.id.as_ref() == MODIFIED_CANCEL_ID)
+        {
+            return Err(error);
+        }
+        let reduced: Vec<Shortcut> = bindings
+            .into_iter()
+            .filter(|binding| binding.id.as_ref() != MODIFIED_CANCEL_ID)
+            .collect();
+        self.dictation_cancel_modified = false;
+        match self.backend.replace_with_outcome(&reduced, force) {
+            Ok(outcome) => {
+                tracing::warn!(
+                    %error,
+                    "dictation cancel shortcut with modifiers is unavailable; Escape alone cancels dictation"
+                );
+                Ok(outcome)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn recording_conflicts_with(&self, shortcut: &str) -> bool {
@@ -513,8 +557,7 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             self.recording_shortcut = shortcut.map(str::to_owned);
             let all = self.desired_bindings()?;
             let outcome = self
-                .backend
-                .replace_with_outcome(&all, force)
+                .replace_with_optional_cancel(all, force)
                 .map_err(|error| {
                     self.recording_shortcut = previous;
                     failed(crate::i18n::source_message(
@@ -555,7 +598,7 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
 
         self.recording_shortcut = None;
         let without_record = self.desired_bindings()?;
-        self.backend.replace_with_outcome(&without_record, false)?;
+        self.replace_with_optional_cancel(without_record, false)?;
         let Some(shortcut) = shortcut else {
             #[cfg(target_os = "windows")]
             self.update_hook_fallback(None);
@@ -583,7 +626,7 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             return Ok(RecordingConfigureOutcome::Ready { assigned: None });
         }
         let all = self.desired_bindings()?;
-        if let Err(error) = self.backend.replace_with_outcome(&all, false) {
+        if let Err(error) = self.replace_with_optional_cancel(all, false) {
             #[cfg(target_os = "windows")]
             {
                 // Another app has already registered this combination with
@@ -624,7 +667,7 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             #[cfg(target_os = "windows")]
             self.update_hook_fallback(None);
             let all = self.desired_bindings()?;
-            return self.backend.replace_with_outcome(&all, false).map(|_| ());
+            return self.replace_with_optional_cancel(all, false).map(|_| ());
         }
         if self.recording_shortcut.is_none() {
             return Ok(());
@@ -638,7 +681,7 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             return Ok(());
         }
         let all = self.desired_bindings()?;
-        if let Err(error) = self.backend.replace_with_outcome(&all, false) {
+        if let Err(error) = self.replace_with_optional_cancel(all, false) {
             #[cfg(target_os = "windows")]
             {
                 // Resume like configure does: the keyboard-hook fallback
@@ -698,14 +741,21 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
         }
         let prev_shortcut = self.dictation_shortcut.clone();
         let prev_active = self.dictation_active;
+        let prev_cancel_modified = self.dictation_cancel_modified;
+        // New modifiers may leave `<modifiers>+Escape` free: try the
+        // cancel binding with modifiers again.
+        if prev_shortcut.as_deref() != shortcut {
+            self.dictation_cancel_modified = true;
+        }
         self.dictation_shortcut = shortcut.map(str::to_owned);
         self.dictation_active = active;
         let all = self.desired_bindings()?;
-        match self.backend.replace_with_outcome(&all, false) {
+        match self.replace_with_optional_cancel(all, false) {
             Ok(_) => Ok(()),
             Err(error) => {
                 self.dictation_shortcut = prev_shortcut;
                 self.dictation_active = prev_active;
+                self.dictation_cancel_modified = prev_cancel_modified;
                 Err(error)
             }
         }
@@ -729,7 +779,7 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             configured.store(shortcut.is_some(), Ordering::SeqCst);
         }
         let all = self.desired_bindings()?;
-        match self.backend.replace_with_outcome(&all, force) {
+        match self.replace_with_optional_cancel(all, force) {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
                 self.dictation_shortcut = prev_shortcut;
@@ -1760,6 +1810,109 @@ mod tests {
         let hub = ShortcutHub::new(backend, None, None);
         assert_eq!(hub.probe_available("Alt+KeyR").unwrap_err(), "Alt+KeyR");
         assert!(hub.probe_available("Control+Alt+KeyK").is_ok());
+    }
+
+    fn pairs(values: &[(&str, &str)]) -> RecordedBindings {
+        values
+            .iter()
+            .map(|(id, accelerator)| (id.to_string(), accelerator.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn dictation_keeps_working_when_cancel_binding_with_modifiers_is_occupied() {
+        let backend = FakeBackend {
+            fail_accelerator: Arc::new(Mutex::new(Some("Control+Escape".into()))),
+            ..FakeBackend::default()
+        };
+        let mut hub = ShortcutHub::new(backend.clone(), None, None);
+
+        hub.apply_dictation_native(Some("Control+KeyM"), true)
+            .unwrap();
+        assert_eq!(
+            backend.last().unwrap(),
+            pairs(&[
+                ("dictation", "Control+KeyM"),
+                ("dictation-cancel", "Escape")
+            ])
+        );
+        // The dropped binding stays dropped across later phase changes.
+        // FakeBackend records successful calls only, so the three
+        // successful registrations below mean no further failed attempt.
+        hub.apply_dictation_native(Some("Control+KeyM"), false)
+            .unwrap();
+        hub.apply_dictation_native(Some("Control+KeyM"), true)
+            .unwrap();
+        assert_eq!(backend.calls.lock().unwrap().len(), 3);
+        assert_eq!(
+            backend.last().unwrap(),
+            pairs(&[
+                ("dictation", "Control+KeyM"),
+                ("dictation-cancel", "Escape")
+            ])
+        );
+
+        // A different dictation shortcut tries the cancel binding with its
+        // own modifiers again.
+        *backend.fail_accelerator.lock().unwrap() = Some("Alt+Escape".into());
+        hub.apply_dictation_native(Some("Alt+KeyM"), true).unwrap();
+        assert_eq!(
+            backend.last().unwrap(),
+            pairs(&[("dictation", "Alt+KeyM"), ("dictation-cancel", "Escape")])
+        );
+        *backend.fail_accelerator.lock().unwrap() = None;
+        hub.apply_dictation_native(Some("Shift+KeyM"), true)
+            .unwrap();
+        assert_eq!(
+            backend.last().unwrap(),
+            pairs(&[
+                ("dictation", "Shift+KeyM"),
+                ("dictation-cancel", "Escape"),
+                ("dictation-cancel-modified", "Shift+Escape"),
+            ])
+        );
+    }
+
+    #[test]
+    fn dictation_registration_failure_restores_the_previous_bindings() {
+        let backend = FakeBackend {
+            fail_accelerator: Arc::new(Mutex::new(Some("Control+KeyM".into()))),
+            ..FakeBackend::default()
+        };
+        let mut hub = ShortcutHub::new(backend.clone(), None, None);
+        hub.apply_dictation_native(Some("Alt+KeyM"), true).unwrap();
+        assert_eq!(
+            backend.last().unwrap(),
+            pairs(&[
+                ("dictation", "Alt+KeyM"),
+                ("dictation-cancel", "Escape"),
+                ("dictation-cancel-modified", "Alt+Escape"),
+            ])
+        );
+
+        // Both attempts (with and without the cancel binding with
+        // modifiers) fail on the dictation shortcut itself.
+        assert!(
+            hub.apply_dictation_native(Some("Control+KeyM"), true)
+                .is_err()
+        );
+        assert_eq!(
+            backend.calls.lock().unwrap().len(),
+            1,
+            "failed attempts are not recorded"
+        );
+        // The previous state is back, including the cancel binding with
+        // modifiers: re-applying it registers the full list again.
+        *backend.fail_accelerator.lock().unwrap() = None;
+        hub.apply_dictation_native(Some("Alt+KeyM"), true).unwrap();
+        assert_eq!(
+            backend.last().unwrap(),
+            pairs(&[
+                ("dictation", "Alt+KeyM"),
+                ("dictation-cancel", "Escape"),
+                ("dictation-cancel-modified", "Alt+Escape"),
+            ])
+        );
     }
 
     #[cfg(target_os = "windows")]
