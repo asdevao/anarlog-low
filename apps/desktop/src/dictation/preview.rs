@@ -15,6 +15,10 @@ pub struct PreviewConfig {
     pub params: ListenParams,
 }
 
+/// Audio chunks (100 ms each) kept while the speech-to-text connection is still being
+/// established. Twelve seconds cover a slow handshake without dropping the first words.
+const QUEUED_AUDIO_CHUNKS: usize = 120;
+
 pub struct Preview {
     sender: Option<mpsc::Sender<ListenClientInput>>,
     task: Option<JoinHandle<Result<String, ()>>>,
@@ -27,7 +31,7 @@ impl Preview {
         config: PreviewConfig,
         updates: Updates,
     ) -> Self {
-        let (sender, receiver) = mpsc::channel(32);
+        let (sender, receiver) = mpsc::channel(QUEUED_AUDIO_CHUNKS);
         let cancellation = CancellationToken::new();
         let cancelled = cancellation.clone();
         let task = runtime.spawn(async move {

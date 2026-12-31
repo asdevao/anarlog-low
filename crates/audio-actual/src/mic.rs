@@ -71,41 +71,95 @@ fn rank_input_devices(
     ordered
 }
 
+/// One input device as the audio backend lists it.
+struct ListedDevice {
+    /// Short description, for example "麦克风阵列". Several devices can share it.
+    name: String,
+    /// Backend device identifier, for example a WASAPI endpoint id.
+    id: Option<String>,
+    /// Complete display name, for example
+    /// "麦克风阵列 (适用于数字麦克风的英特尔® 智音技术)". Usually unique per device.
+    friendly_name: Option<String>,
+}
+
+impl ListedDevice {
+    fn new(device: &cpal::Device) -> Self {
+        let id = device.id().ok().map(|id| id.1);
+        let description = device.description().ok();
+        let name = description
+            .as_ref()
+            .map(|description| description.name().to_string())
+            .unwrap_or_else(|| "Unknown Microphone".to_string());
+        Self {
+            name,
+            id,
+            friendly_name: description.as_ref().and_then(friendly_name),
+        }
+    }
+}
+
+/// The complete display name when the backend has one that differs from the short description.
+fn friendly_name(description: &cpal::DeviceDescription) -> Option<String> {
+    description
+        .extended()
+        .first()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+/// Name shown in the microphone list and stored in the settings: the complete display name when
+/// available, so that same-named devices can be told apart.
+fn display_name(device: &ListedDevice) -> String {
+    device
+        .friendly_name
+        .clone()
+        .unwrap_or_else(|| device.name.clone())
+}
+
 fn resolve_ranked_candidate(
-    name: &str,
+    requested: &str,
     is_default: bool,
     default_id: Option<&str>,
-    listed_names: &[String],
-    listed_ids: &[Option<String>],
+    listed: &[ListedDevice],
 ) -> Option<usize> {
-    // Several input devices can share one description. This computer lists a built-in
+    // Several input devices can share one short description. This computer lists a built-in
     // microphone array and a virtual microphone from another program, both described as
-    // "麦克风阵列", and the virtual one is silent. When the requested name is also the
-    // default device's name, open the default device instead of whichever same-named
-    // device the audio backend happened to list first.
-    let default_with_requested_name = is_default.then_some(default_id).flatten().and_then(|id| {
-        listed_names
-            .iter()
-            .zip(listed_ids)
-            .position(|(listed_name, listed_id)| {
-                listed_name == name && listed_id.as_deref() == Some(id)
-            })
-    });
-
-    default_with_requested_name
+    // "麦克风阵列", and the virtual one is silent. The microphone list therefore stores the
+    // complete display name, which is matched before the short description.
+    listed
+        .iter()
+        .position(|device| device.id.as_deref() == Some(requested))
         .or_else(|| {
-            listed_names
+            listed
                 .iter()
-                .position(|listed_name| listed_name == name)
+                .position(|device| device.friendly_name.as_deref() == Some(requested))
+        })
+        .or_else(|| {
+            // When the requested name is also the default device's short description, open the
+            // default device instead of whichever same-named device the backend listed first.
+            if !is_default {
+                return None;
+            }
+            listed
+                .iter()
+                .position(|device| device.name == requested && device.id.as_deref() == default_id)
+        })
+        .or_else(|| {
+            // A same-named device other than the default is acceptable only when the default
+            // device itself is unknown; otherwise the default device is opened by its id below.
+            if is_default && default_id.is_some() {
+                return None;
+            }
+            listed.iter().position(|device| device.name == requested)
         })
         .or_else(|| {
             if !is_default {
                 return None;
             }
-            let id = default_id?;
-            listed_ids
+            listed
                 .iter()
-                .position(|listed_id| listed_id.as_deref() == Some(id))
+                .position(|device| device.id.as_deref() == default_id && default_id.is_some())
         })
 }
 
@@ -313,14 +367,11 @@ impl MicInput {
                 .into_iter()
                 .flatten()
                 .filter_map(|d| {
-                    let id = d.id().ok().map(|id| id.1);
-                    let name = d
-                        .description()
-                        .map(|desc| desc.name().to_string())
-                        .unwrap_or("Unknown Microphone".to_string());
-                    let keep = !is_unusable_input_device_with_id(id.as_deref(), &name);
+                    let device = ListedDevice::new(&d);
+                    let keep =
+                        !is_unusable_input_device_with_id(device.id.as_deref(), &device.name);
                     drop_quietly(d);
-                    keep.then_some(name)
+                    keep.then(|| display_name(&device))
                 })
                 .collect();
             drop_quietly(host);
@@ -334,14 +385,11 @@ impl MicInput {
             let name = host
                 .default_input_device()
                 .and_then(|device| {
-                    let id = device.id().ok().map(|id| id.1);
-                    let name = device
-                        .description()
-                        .map(|d| d.name().to_string())
-                        .unwrap_or_default();
+                    let listed = ListedDevice::new(&device);
                     drop_quietly(device);
-                    (!name.is_empty() && !is_unusable_input_device_with_id(id.as_deref(), &name))
-                        .then_some(name)
+                    (!listed.name.is_empty()
+                        && !is_unusable_input_device_with_id(listed.id.as_deref(), &listed.name))
+                    .then(|| display_name(&listed))
                 })
                 .unwrap_or_else(|| "Unknown Microphone".to_string());
             drop_quietly(host);
@@ -386,8 +434,11 @@ impl MicInput {
             .input_devices()
             .map(|devices| devices.collect())
             .unwrap_or_else(|_| Vec::new());
-        let listed_names: Vec<String> = listed.iter().map(get_device_name).collect();
-        let listed_ids: Vec<Option<String>> = listed.iter().map(get_device_id).collect();
+        let listed_details: Vec<ListedDevice> = listed.iter().map(ListedDevice::new).collect();
+        let listed_names: Vec<String> = listed_details
+            .iter()
+            .map(|device| device.name.clone())
+            .collect();
         let default_device = host.default_input_device();
         let default_id = default_device.as_ref().and_then(get_device_id);
         let default_name = default_device.map(|d| {
@@ -395,33 +446,57 @@ impl MicInput {
             drop_quietly(d);
             name
         });
-        let ranked =
-            rank_input_devices(preferred.as_deref(), default_name.as_deref(), &listed_names);
+        // A stored selection that is not connected any more (another computer, unplugged
+        // microphone) falls back to the default device instead of a same-named one.
+        let selected_missing = preferred.as_deref().is_some_and(|name| {
+            !name.is_empty()
+                && resolve_ranked_candidate(name, false, None, &listed_details).is_none()
+        });
+        if selected_missing {
+            tracing::warn!(
+                device_name = preferred.as_deref().unwrap_or_default(),
+                "microphone_device_not_found"
+            );
+        }
+        let ranked = rank_input_devices(
+            if selected_missing {
+                None
+            } else {
+                preferred.as_deref()
+            },
+            default_name.as_deref(),
+            &listed_names,
+        );
 
         let opened = if ranked.is_empty() {
             None
         } else {
             let mut opened = None;
             for name in ranked {
-                if excluded.contains(&name) {
-                    continue;
-                }
                 let is_default = default_name.as_deref() == Some(name.as_str());
 
-                let device = resolve_ranked_candidate(
+                let resolved = resolve_ranked_candidate(
                     &name,
                     is_default,
                     default_id.as_deref(),
-                    &listed_names,
-                    &listed_ids,
-                )
-                .map(|index| listed[index].clone())
-                .or_else(|| {
-                    host.input_devices()
-                        .ok()
-                        .and_then(|devices| take_named_device(devices, &name, get_device_name))
-                })
-                .or_else(|| is_default.then(|| host.default_input_device()).flatten());
+                    &listed_details,
+                );
+                // The short description keeps working for the checks that compare device names.
+                let opened_name = resolved
+                    .map(|index| listed_details[index].name.clone())
+                    .unwrap_or_else(|| name.clone());
+                if excluded.contains(&name) || excluded.contains(&opened_name) {
+                    continue;
+                }
+
+                let device = resolved
+                    .map(|index| listed[index].clone())
+                    .or_else(|| {
+                        host.input_devices()
+                            .ok()
+                            .and_then(|devices| take_named_device(devices, &name, get_device_name))
+                    })
+                    .or_else(|| is_default.then(|| host.default_input_device()).flatten());
 
                 let Some(device) = device else {
                     tracing::warn!(device_name = name, "mic_candidate_device_unresolved");
@@ -438,7 +513,7 @@ impl MicInput {
 
                 match device.default_input_config() {
                     Ok(config) => {
-                        opened = Some((device, config, name));
+                        opened = Some((device, config, opened_name));
                         break;
                     }
                     Err(err) => {
@@ -766,8 +841,26 @@ mod tests {
         Option<&'a str>,
         &'a [&'a str],
         &'a [Option<&'a str>],
+        &'a [Option<&'a str>],
         Option<usize>,
     );
+
+    fn listed_devices(
+        names: &[&str],
+        ids: &[Option<&str>],
+        friendly_names: &[Option<&str>],
+    ) -> Vec<ListedDevice> {
+        names
+            .iter()
+            .zip(ids)
+            .zip(friendly_names)
+            .map(|((name, id), friendly_name)| ListedDevice {
+                name: (*name).to_string(),
+                id: id.map(str::to_string),
+                friendly_name: friendly_name.map(str::to_string),
+            })
+            .collect()
+    }
 
     #[test]
     fn unusable_input_devices_are_detected_by_id_or_description() {
@@ -901,7 +994,10 @@ mod tests {
 
     #[test]
     fn resolve_ranked_candidate_cases() {
-        let cases: [ResolveRankedCandidateCase<'_>; 6] = [
+        const INTEL_ARRAY: &str = "麦克风阵列 (适用于数字麦克风的英特尔® 智音技术)";
+        const VIRTUAL_ARRAY: &str = "麦克风阵列 (网易虚拟音频设备)";
+        let none: &[Option<&str>] = &[None, None, None];
+        let cases: [ResolveRankedCandidateCase<'_>; 10] = [
             (
                 "matches default by id when description differs",
                 "Default Audio Device",
@@ -913,6 +1009,7 @@ mod tests {
                     "USB Microphone",
                 ],
                 &[Some("null"), Some("default"), Some("hw:CARD=1,DEV=0")],
+                none,
                 Some(1),
             ),
             (
@@ -922,6 +1019,7 @@ mod tests {
                 Some("default"),
                 &["USB Microphone", "Built-in Audio"],
                 &[Some("hw:CARD=1,DEV=0"), Some("default")],
+                &[None, None],
                 Some(0),
             ),
             (
@@ -931,6 +1029,7 @@ mod tests {
                 Some("default"),
                 &["Default ALSA Output"],
                 &[Some("default")],
+                &[None],
                 None,
             ),
             (
@@ -940,6 +1039,7 @@ mod tests {
                 None,
                 &["USB Microphone"],
                 &[Some("hw:CARD=1,DEV=0")],
+                &[None],
                 None,
             ),
             (
@@ -949,6 +1049,7 @@ mod tests {
                 Some("intel-array"),
                 &["麦克风阵列", "立体声混音", "麦克风阵列"],
                 &[Some("virtual-mic"), Some("stereo-mix"), Some("intel-array")],
+                &[Some(VIRTUAL_ARRAY), None, Some(INTEL_ARRAY)],
                 Some(2),
             ),
             (
@@ -958,25 +1059,70 @@ mod tests {
                 Some("stereo-mix"),
                 &["麦克风阵列", "立体声混音", "麦克风阵列"],
                 &[Some("virtual-mic"), Some("stereo-mix"), Some("intel-array")],
+                &[Some(VIRTUAL_ARRAY), None, Some(INTEL_ARRAY)],
                 Some(0),
+            ),
+            (
+                "matches the complete display name of a device that is not the default",
+                VIRTUAL_ARRAY,
+                false,
+                Some("intel-array"),
+                &["麦克风阵列", "立体声混音", "麦克风阵列"],
+                &[Some("intel-array"), Some("stereo-mix"), Some("virtual-mic")],
+                &[Some(INTEL_ARRAY), None, Some(VIRTUAL_ARRAY)],
+                Some(2),
+            ),
+            (
+                "matches the complete display name before the short description",
+                INTEL_ARRAY,
+                false,
+                Some("stereo-mix"),
+                &["麦克风阵列", "立体声混音", "麦克风阵列"],
+                &[Some("virtual-mic"), Some("stereo-mix"), Some("intel-array")],
+                &[Some(VIRTUAL_ARRAY), None, Some(INTEL_ARRAY)],
+                Some(2),
+            ),
+            (
+                "matches an exact device id",
+                "hw:CARD=1,DEV=0",
+                false,
+                Some("default"),
+                &["USB Microphone", "Built-in Audio"],
+                &[Some("hw:CARD=1,DEV=0"), Some("default")],
+                &[None, None],
+                Some(0),
+            ),
+            (
+                "does not take a same-named device in place of a default that is not listed",
+                "麦克风阵列",
+                true,
+                Some("intel-array"),
+                &["麦克风阵列"],
+                &[Some("virtual-mic")],
+                &[Some(VIRTUAL_ARRAY)],
+                None,
             ),
         ];
 
-        for (label, name, is_default, default_id, names, ids, expected) in cases {
-            let names = names
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<_>>();
-            let ids = ids
-                .iter()
-                .map(|id| id.map(str::to_string))
-                .collect::<Vec<_>>();
+        for (label, name, is_default, default_id, names, ids, friendly_names, expected) in cases {
+            let listed = listed_devices(names, ids, friendly_names);
             assert_eq!(
-                resolve_ranked_candidate(name, is_default, default_id, &names, &ids),
+                resolve_ranked_candidate(name, is_default, default_id, &listed),
                 expected,
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn display_name_uses_the_complete_name_when_there_is_one() {
+        let listed = listed_devices(
+            &["麦克风阵列", "立体声混音"],
+            &[Some("a"), Some("b")],
+            &[Some(" 麦克风阵列 (网易虚拟音频设备) "), Some("   ")],
+        );
+        assert_eq!(display_name(&listed[0]), "麦克风阵列 (网易虚拟音频设备)");
+        assert_eq!(display_name(&listed[1]), "立体声混音");
     }
 
     #[test]
