@@ -78,9 +78,26 @@ fn resolve_ranked_candidate(
     listed_names: &[String],
     listed_ids: &[Option<String>],
 ) -> Option<usize> {
-    listed_names
-        .iter()
-        .position(|listed_name| listed_name == name)
+    // Several input devices can share one description. This computer lists a built-in
+    // microphone array and a virtual microphone from another program, both described as
+    // "麦克风阵列", and the virtual one is silent. When the requested name is also the
+    // default device's name, open the default device instead of whichever same-named
+    // device the audio backend happened to list first.
+    let default_with_requested_name = is_default.then_some(default_id).flatten().and_then(|id| {
+        listed_names
+            .iter()
+            .zip(listed_ids)
+            .position(|(listed_name, listed_id)| {
+                listed_name == name && listed_id.as_deref() == Some(id)
+            })
+    });
+
+    default_with_requested_name
+        .or_else(|| {
+            listed_names
+                .iter()
+                .position(|listed_name| listed_name == name)
+        })
         .or_else(|| {
             if !is_default {
                 return None;
@@ -444,6 +461,14 @@ impl MicInput {
 
         match opened {
             Some((device, config, name)) => {
+                let friendly_name = device.description().ok().and_then(|description| {
+                    description
+                        .extended()
+                        .first()
+                        .cloned()
+                        .filter(|line| line != &name)
+                });
+                let device_id = get_device_id(&device);
                 let capture = CaptureDevice::new(
                     CpalHandles::new(host, device),
                     &name,
@@ -453,6 +478,8 @@ impl MicInput {
                 tracing::info!(
                     anarlog.audio.sample_rate_hz = ?config.sample_rate(),
                     device_name = name,
+                    device_friendly_name = friendly_name.as_deref().unwrap_or(""),
+                    device_id = device_id.as_deref().unwrap_or(""),
                     "mic_input_initialized"
                 );
                 Ok(Self { capture, config })
@@ -874,7 +901,7 @@ mod tests {
 
     #[test]
     fn resolve_ranked_candidate_cases() {
-        let cases: [ResolveRankedCandidateCase<'_>; 4] = [
+        let cases: [ResolveRankedCandidateCase<'_>; 6] = [
             (
                 "matches default by id when description differs",
                 "Default Audio Device",
@@ -914,6 +941,24 @@ mod tests {
                 &["USB Microphone"],
                 &[Some("hw:CARD=1,DEV=0")],
                 None,
+            ),
+            (
+                "opens the default device when two devices share its name",
+                "麦克风阵列",
+                true,
+                Some("intel-array"),
+                &["麦克风阵列", "立体声混音", "麦克风阵列"],
+                &[Some("virtual-mic"), Some("stereo-mix"), Some("intel-array")],
+                Some(2),
+            ),
+            (
+                "keeps the first same-named device when it is not the default",
+                "麦克风阵列",
+                false,
+                Some("stereo-mix"),
+                &["麦克风阵列", "立体声混音", "麦克风阵列"],
+                &[Some("virtual-mic"), Some("stereo-mix"), Some("intel-array")],
+                Some(0),
             ),
         ];
 
