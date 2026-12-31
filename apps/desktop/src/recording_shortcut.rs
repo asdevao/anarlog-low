@@ -67,10 +67,169 @@ fn parse_recording_hotkey(shortcut: &str) -> Result<HotKey> {
     Ok(key)
 }
 
+/// 允许单独使用的普通键（VoiceDictation 规则：F1–F24 与若干系统键）。
+fn allowed_single_key(name: &str) -> bool {
+    if let Some(index) = name.strip_prefix('F')
+        && let Ok(index) = index.parse::<u16>()
+        && (1..=24).contains(&index)
+    {
+        return true;
+    }
+    matches!(
+        name,
+        "CapsLock" | "Pause" | "ScrollLock" | "Insert" | "ContextMenu"
+    )
+}
+
+/// Windows 保留组合：归一化名（泛指修饰→家族名、精确修饰→带左右、普通
+/// 键→键名）的集合与下表完全一致时视为保留。来源 VoiceDictation 的
+/// is_reserved_combo。
+fn reserved_binding(keys: &[crate::platform::shortcut_capture::BindingKey]) -> bool {
+    use crate::platform::shortcut_capture::BindingKey;
+
+    let normalized: Vec<String> = keys.iter().map(|key| key.normalized_name()).collect();
+    let has = |name: &str| normalized.iter().any(|entry| entry == name);
+    let modifier_only = keys
+        .iter()
+        .all(|key| matches!(key, BindingKey::Modifier { .. }));
+    // 纯修饰两键组合：泛指 Alt+Shift 与精确 左Alt+左Shift 保留；
+    // 右侧变体（VoiceDictation 的翻译键 RightAlt+RightShift）允许。
+    if modifier_only && normalized.len() == 2 && has("Alt") && has("Shift") {
+        return true;
+    }
+    if normalized.len() == 2
+        && normalized
+            .iter()
+            .all(|entry| entry == "LeftAlt" || entry == "LeftShift")
+    {
+        return true;
+    }
+    let ctrl_only = has("Control") && !has("Alt") && !has("Shift");
+    if ctrl_only && normalized.len() == 2 {
+        return matches!(
+            normalized
+                .iter()
+                .find(|entry| *entry != "Control")
+                .map(String::as_str),
+            Some(
+                "KeyC"
+                    | "KeyV"
+                    | "KeyX"
+                    | "KeyA"
+                    | "KeyS"
+                    | "KeyZ"
+                    | "KeyY"
+                    | "NumpadAdd"
+                    | "NumpadSubtract"
+            )
+        );
+    }
+    let alt_only = has("Alt") && !has("Control") && !has("Shift");
+    if alt_only && normalized.len() == 2 {
+        return matches!(
+            normalized
+                .iter()
+                .find(|entry| *entry != "Alt")
+                .map(String::as_str),
+            Some("Tab" | "F4" | "PrintScreen" | "Space")
+        );
+    }
+    if has("Control") && has("Shift") && !has("Alt") && normalized.len() == 3 {
+        return normalized
+            .iter()
+            .any(|entry| matches!(entry.as_str(), "Tab" | "KeyN" | "KeyT" | "Delete" | "KeyR"));
+    }
+    if has("Control") && has("Alt") && normalized.len() == 3 {
+        return normalized.iter().any(|entry| entry == "Delete");
+    }
+    false
+}
+
+/// 录音快捷键校验（VoiceDictation 规则）：
+/// - 含 Win 家族的组合一律保留给系统；
+/// - 单键：泛指 Ctrl/Shift/Alt 与左 Alt 不能用；右侧修饰键
+///   （右 Alt/右 Ctrl/右 Shift）、左 Ctrl、左 Shift 与 F1–F24、
+///   CapsLock、Pause、ScrollLock、Insert、ContextMenu 可单独使用；
+/// - 多键（2–3 键）必须至少含一个修饰键；
+/// - Windows 保留组合（Ctrl+C/V/X/A/S/Z/Y、Ctrl+小键盘加减、Alt+Tab/
+///   F4/PrintScreen/Space、Ctrl+Shift+Tab/N/T/Delete/R、Ctrl+Alt+Delete、
+///   Alt+Shift 与 左Alt+左Shift）拒绝；
+/// - 含 Escape 的组合沿用旧规则拒绝。
 pub fn validate(shortcut: &str) -> Result<()> {
-    let key = parse_recording_hotkey(shortcut)?;
+    use crate::platform::shortcut_capture::{BindingKey, parse_binding};
+
     if uses_portal() {
+        // Portal（Linux）路径只接受能映射到 HotKey 的传统写法。
+        let key = parse_recording_hotkey(shortcut)?;
         portal_trigger(key)?;
+        return Ok(());
+    }
+    let keys = parse_binding(shortcut).ok_or_else(|| {
+        failed(crate::i18n::source_message(
+            crate::i18n::INVALID_RECORDING_SHORTCUT,
+            &[("error", "unrecognized keys")],
+        ))
+    })?;
+    if keys
+        .iter()
+        .any(|key| matches!(key, BindingKey::Modifier { family, .. } if *family == crate::platform::shortcut_capture::MOD_SUPER))
+    {
+        return Err(failed(
+            "Shortcuts with the Windows key are reserved by the system. Choose another shortcut.",
+        ));
+    }
+    if keys
+        .iter()
+        .any(|key| matches!(key, BindingKey::Key("Escape")))
+    {
+        return Err(failed(
+            "Escape cannot be used as a recording shortcut. Choose another key.",
+        ));
+    }
+    if keys.len() == 1 {
+        match keys[0] {
+            BindingKey::Modifier { family, handed } => {
+                let right_or_left_ctrl_shift = match handed {
+                    Some(crate::platform::shortcut_capture::Handed::Right) => true,
+                    Some(crate::platform::shortcut_capture::Handed::Left) => {
+                        family == crate::platform::shortcut_capture::MOD_CONTROL
+                            || family == crate::platform::shortcut_capture::MOD_SHIFT
+                    }
+                    None => false,
+                };
+                if !right_or_left_ctrl_shift {
+                    return Err(failed(
+                        "A single Control, Shift, or left Alt key cannot be used alone. Choose a different shortcut.",
+                    ));
+                }
+            }
+            BindingKey::Key(name) => {
+                if !allowed_single_key(name) {
+                    return Err(failed(
+                        "Choose a shortcut with Control, Alt, Shift, or Command.",
+                    ));
+                }
+            }
+        }
+        return Ok(());
+    }
+    if keys.len() > 3 {
+        return Err(failed(
+            "Shortcuts can combine at most 3 keys. Choose a simpler shortcut.",
+        ));
+    }
+    if !keys
+        .iter()
+        .any(|key| matches!(key, BindingKey::Modifier { .. }))
+    {
+        return Err(failed(
+            "Choose a shortcut with Control, Alt, Shift, or Command.",
+        ));
+    }
+    if reserved_binding(&keys) {
+        return Err(failed(
+            "This shortcut is reserved by Windows. Choose another shortcut.",
+        ));
     }
     Ok(())
 }
@@ -80,9 +239,21 @@ pub fn hotkeys_conflict(a: &str, b: &str) -> bool {
     if a.is_empty() || b.is_empty() || native_only(a) || native_only(b) {
         return false;
     }
-    match (HotKey::from_str(a), HotKey::from_str(b)) {
-        (Ok(first), Ok(second)) => first.id() == second.id(),
-        _ => false,
+    // 新格式（左右区分/纯修饰）按归一化键集合判等；解析失败退回
+    // HotKey id 比较，保持旧字符串行为不变。
+    let signature = |text: &str| {
+        crate::platform::shortcut_capture::parse_binding(text).map(|keys| {
+            let mut names: Vec<String> = keys.iter().map(|key| key.normalized_name()).collect();
+            names.sort();
+            names
+        })
+    };
+    match (signature(a), signature(b)) {
+        (Some(first), Some(second)) => first == second,
+        _ => match (HotKey::from_str(a), HotKey::from_str(b)) {
+            (Ok(first), Ok(second)) => first.id() == second.id(),
+            _ => false,
+        },
     }
 }
 
@@ -396,11 +567,21 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
                 "This shortcut is already used for dictation. Choose another shortcut.",
             ));
         }
+        self.recording_shortcut = Some(shortcut.to_owned());
         if self.recording_suspended {
-            self.recording_shortcut = Some(shortcut.to_owned());
             return Ok(RecordingConfigureOutcome::Ready { assigned: None });
         }
-        self.recording_shortcut = Some(shortcut.to_owned());
+        #[cfg(target_os = "windows")]
+        if crate::platform::shortcut_capture::hook_only_binding(shortcut) {
+            // 左右区分的修饰键或纯修饰键组合 RegisterHotKey 无法表达，
+            // 只能由键盘钩子路径触发；也不存在“被其他程序注册占用”一说。
+            tracing::info!(
+                shortcut,
+                "recording shortcut is hook-only (handed modifiers); enabling the keyboard hook trigger"
+            );
+            self.update_hook_fallback(Some(shortcut));
+            return Ok(RecordingConfigureOutcome::Ready { assigned: None });
+        }
         let all = self.desired_bindings()?;
         if let Err(error) = self.backend.replace_with_outcome(&all, false) {
             #[cfg(target_os = "windows")]
@@ -446,6 +627,14 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             return self.backend.replace_with_outcome(&all, false).map(|_| ());
         }
         if self.recording_shortcut.is_none() {
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(shortcut) = self.recording_shortcut.clone()
+            && crate::platform::shortcut_capture::hook_only_binding(&shortcut)
+        {
+            // 恢复挂起时，只走钩子的绑定无需注册，直接重新启用钩子触发。
+            self.update_hook_fallback(Some(&shortcut));
             return Ok(());
         }
         let all = self.desired_bindings()?;
@@ -1699,20 +1888,71 @@ mod tests {
         unsafe { UnregisterHotKey(None, 0x7B22) }.ok();
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn hook_only_bindings_skip_registration_and_follow_suspension() {
+        let backend = FakeBackend::default();
+        let mut hub = ShortcutHub::new(backend.clone(), None, None);
+
+        // 右 Alt 单键（VoiceDictation 默认听写键）RegisterHotKey 无法表达，
+        // 只能走键盘钩子路径：不注册、不算被占用、钩子触发武装。
+        assert_eq!(
+            hub.configure_recording(Some("RightAlt"), false).unwrap(),
+            RecordingConfigureOutcome::Ready { assigned: None }
+        );
+        // 先注销再交钩子接管：backend 只收到一次空绑定列表。
+        assert_eq!(backend.last(), Some(Vec::new()));
+        assert!(hub.hook_trigger_armed());
+        assert!(hub.desired_bindings().unwrap().is_empty());
+
+        // 挂起时（例如录入期间）钩子不触发；恢复后重新武装。
+        hub.set_recording_suspended(true).unwrap();
+        assert!(!hub.hook_trigger_armed());
+        hub.set_recording_suspended(false).unwrap();
+        assert!(hub.hook_trigger_armed());
+
+        // 纯修饰两键组合同样是钩子专属绑定。
+        hub.configure_recording(Some("RightAlt+RightShift"), false)
+            .unwrap();
+        assert!(hub.hook_trigger_armed());
+
+        // 换回可注册的经典组合后回到 RegisterHotKey 路径，钩子不再武装。
+        assert_eq!(
+            hub.configure_recording(Some("Control+Alt+KeyR"), false)
+                .unwrap(),
+            RecordingConfigureOutcome::Ready { assigned: None }
+        );
+        assert_eq!(
+            backend.last().unwrap(),
+            vec![("record".to_owned(), "Control+Alt+KeyR".to_owned())]
+        );
+        assert!(!hub.hook_trigger_armed());
+
+        // 清除后两条路径都不触发。
+        assert_eq!(
+            hub.configure_recording(None, false).unwrap(),
+            RecordingConfigureOutcome::Disabled
+        );
+        assert_eq!(backend.last(), Some(Vec::new()));
+        assert!(!hub.hook_trigger_armed());
+    }
+
     #[test]
     fn shortcut_hub_registers_rebinds_and_clears_recording_shortcut_without_dropping_dictation() {
         for invalid in ["", "KeyR", "Escape", "Control+Escape", "Fn", "not-a-key"] {
             assert!(validate(invalid).is_err(), "expected invalid: {invalid}");
         }
         assert!(validate("Control+Alt+KeyR").is_ok());
-        assert!(validate("CommandOrControl+Shift+KeyR").is_ok());
+        // Ctrl+Shift+R 在 VoiceDictation 规则里是 Windows 保留组合，换用
+        // Ctrl+Shift+S 验证 CommandOrControl 的跨平台等价写法。
+        assert!(validate("CommandOrControl+Shift+KeyS").is_ok());
         let platform_equiv = if cfg!(target_os = "macos") {
-            "Shift+Super+KeyR"
+            "Shift+Super+KeyS"
         } else {
-            "Control+Shift+KeyR"
+            "Control+Shift+KeyS"
         };
         assert!(hotkeys_conflict(
-            "CommandOrControl+Shift+KeyR",
+            "CommandOrControl+Shift+KeyS",
             platform_equiv
         ));
         assert!(!hotkeys_conflict("Control+Alt+KeyR", ""));
@@ -1759,12 +1999,12 @@ mod tests {
         hub.apply_dictation_native(Some("Control+Alt+Space"), false)
             .unwrap();
 
-        hub.configure_recording(Some("Shift+Super+KeyM"), false)
+        hub.configure_recording(Some("Control+Alt+KeyM"), false)
             .unwrap();
         assert_eq!(
             backend.last().unwrap(),
             vec![
-                ("record".into(), "Shift+Super+KeyM".into()),
+                ("record".into(), "Control+Alt+KeyM".into()),
                 ("dictation".into(), "Control+Alt+Space".into()),
             ]
         );
@@ -1778,7 +2018,7 @@ mod tests {
         assert_eq!(
             backend.last().unwrap(),
             vec![
-                ("record".into(), "Shift+Super+KeyM".into()),
+                ("record".into(), "Control+Alt+KeyM".into()),
                 ("dictation".into(), "Control+Alt+Space".into()),
             ]
         );
@@ -2128,10 +2368,10 @@ mod tests {
         });
         assert!(!status.read_with(cx, |status, _| status.ready));
 
-        save_recording_shortcut(&runtime, "Shift+Super+KeyM");
-        wait_until(cx.executor(), "Shift+Super+KeyM registered", || {
+        save_recording_shortcut(&runtime, "Control+Alt+KeyM");
+        wait_until(cx.executor(), "Control+Alt+KeyM registered", || {
             backend.last().as_deref()
-                == Some(&[("record".to_owned(), "Shift+Super+KeyM".to_owned())])
+                == Some(&[("record".to_owned(), "Control+Alt+KeyM".to_owned())])
         });
         drop(controller);
         futures::executor::block_on(runtime.shutdown()).unwrap();
@@ -2155,9 +2395,9 @@ mod tests {
                 cx,
             )
         });
-        wait_until(cx.executor(), "Shift+Super+KeyM reopened", || {
+        wait_until(cx.executor(), "Control+Alt+KeyM reopened", || {
             reopened_backend.last().as_deref()
-                == Some(&[("record".to_owned(), "Shift+Super+KeyM".to_owned())])
+                == Some(&[("record".to_owned(), "Control+Alt+KeyM".to_owned())])
         });
         assert!(reopened_status.read_with(cx, |status, _| status.ready));
 
@@ -2254,10 +2494,10 @@ mod tests {
         );
         assert!(status.read_with(cx, |status, _| status.ready && status.error.is_none()));
 
-        save_recording_shortcut(&runtime, "Shift+Super+KeyM");
-        wait_until(cx.executor(), "Shift+Super+KeyM registered", || {
+        save_recording_shortcut(&runtime, "Control+Alt+KeyM");
+        wait_until(cx.executor(), "Control+Alt+KeyM registered", || {
             backend.last().as_deref()
-                == Some(&[("record".to_owned(), "Shift+Super+KeyM".to_owned())])
+                == Some(&[("record".to_owned(), "Control+Alt+KeyM".to_owned())])
         });
         assert!(status.read_with(cx, |status, _| status.ready && status.error.is_none()));
 

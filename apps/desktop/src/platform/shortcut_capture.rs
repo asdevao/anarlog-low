@@ -14,6 +14,57 @@ pub(crate) const MOD_ALT: u8 = 0b0010;
 pub(crate) const MOD_SHIFT: u8 = 0b0100;
 pub(crate) const MOD_SUPER: u8 = 0b1000;
 
+/// 家族位 → 泛指名称（"Control"/"Alt"/"Shift"/"Super"）。
+fn family_name(family: u8) -> &'static str {
+    match family {
+        MOD_CONTROL => "Control",
+        MOD_ALT => "Alt",
+        MOD_SHIFT => "Shift",
+        _ => "Super",
+    }
+}
+
+/// 写入菜单屏蔽键 `KEYBDINPUT::dwExtraInfo` 的标记，钩子据此忽略自己
+/// 注入的屏蔽键事件（与 VoiceDictation 的 "VDMK" 标记同义）。
+#[cfg(target_os = "windows")]
+pub(crate) const MENU_MASK_EXTRA_INFO: usize = 0x5644_4D4B;
+
+/// 注入一次菜单屏蔽键（未分配的虚拟键 0xE8 的按下与松开）。在 Alt 仍
+/// 按住期间注入，`DefWindowProc` 就会在松开 Alt 时取消菜单栏激活
+/// （SC_KEYMENU），且不影响 Alt+Tab、Alt+F4 或应用快捷键。Windows 专属。
+#[cfg(target_os = "windows")]
+pub(crate) fn inject_menu_mask_key() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+    };
+
+    let mask = KEYBDINPUT {
+        wVk: VIRTUAL_KEY(0xE8),
+        wScan: 0,
+        dwFlags: Default::default(),
+        time: 0,
+        dwExtraInfo: MENU_MASK_EXTRA_INFO,
+    };
+    let release = KEYBDINPUT {
+        dwFlags: KEYEVENTF_KEYUP,
+        ..mask
+    };
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: mask },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: release },
+        },
+    ];
+    // 注入被目标会话拒绝时只影响菜单屏蔽，不影响触发本身。
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 const LETTERS: [&str; 26] = [
     "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI", "KeyJ", "KeyK", "KeyL",
     "KeyM", "KeyN", "KeyO", "KeyP", "KeyQ", "KeyR", "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX",
@@ -65,6 +116,8 @@ fn key_kind(vk: u16) -> CaptureKind {
         0x08 => CaptureKind::Key("Backspace"),
         VK_TAB => CaptureKind::Cancel,
         0x0D => CaptureKind::Key("Enter"),
+        0x13 => CaptureKind::Key("Pause"),
+        0x14 => CaptureKind::Key("CapsLock"),
         VK_ESCAPE => CaptureKind::Cancel,
         0x20 => CaptureKind::Key("Space"),
         0x21 => CaptureKind::Key("PageUp"),
@@ -75,6 +128,7 @@ fn key_kind(vk: u16) -> CaptureKind {
         0x26 => CaptureKind::Key("ArrowUp"),
         0x27 => CaptureKind::Key("ArrowRight"),
         0x28 => CaptureKind::Key("ArrowDown"),
+        0x2C => CaptureKind::Key("PrintScreen"),
         0x2D => CaptureKind::Key("Insert"),
         0x2E => CaptureKind::Key("Delete"),
         0x30..=0x39 => CaptureKind::Key(DIGITS[(vk - 0x30) as usize]),
@@ -83,7 +137,11 @@ fn key_kind(vk: u16) -> CaptureKind {
         0x11 | 0xA2 | 0xA3 => CaptureKind::Modifier(MOD_CONTROL),
         VK_MENU | VK_LMENU | VK_RMENU => CaptureKind::Modifier(MOD_ALT),
         0x5B | 0x5C => CaptureKind::Modifier(MOD_SUPER),
+        0x5D => CaptureKind::Key("ContextMenu"),
+        0x6B => CaptureKind::Key("NumpadAdd"),
+        0x6D => CaptureKind::Key("NumpadSubtract"),
         0x70..=0x87 => CaptureKind::Key(FUNCTION_KEYS[(vk - 0x70) as usize]),
+        0x91 => CaptureKind::Key("ScrollLock"),
         0xBA => CaptureKind::Key("Semicolon"),
         0xBB => CaptureKind::Key("Equal"),
         0xBC => CaptureKind::Key("Comma"),
@@ -146,22 +204,304 @@ pub(crate) fn accelerator(mods: u8, key: &str) -> String {
     parts.join("+")
 }
 
-/// Chord state machine: collect every key held down, and submit the peak set
-/// when the first non-modifier key is released. Runs on the main thread; the
-/// hook thread only forwards classified events.
+/// 绑定键的左右手性：钩子路径可以区分同一修饰键家族的左右两侧。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Handed {
+    Left,
+    Right,
+}
+
+/// 绑定串里的一个键：修饰键（泛指整个家族，或精确到左/右某一侧）或普通键。
+/// 泛指写法沿用 "Control+KeyR"；精确写法如 "RightAlt"、"Control+RightShift+KeyR"。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum BindingKey {
+    Modifier { family: u8, handed: Option<Handed> },
+    Key(&'static str),
+}
+
+impl BindingKey {
+    /// 归一化名：泛指修饰键用家族名，精确修饰键用带左右的名称，普通键原样。
+    pub(crate) fn normalized_name(&self) -> String {
+        match self {
+            BindingKey::Modifier {
+                family,
+                handed: None,
+            } => match family {
+                x if *x == MOD_CONTROL => "Control".into(),
+                x if *x == MOD_ALT => "Alt".into(),
+                x if *x == MOD_SHIFT => "Shift".into(),
+                _ => "Super".into(),
+            },
+            BindingKey::Modifier {
+                family,
+                handed: Some(side),
+            } => {
+                let family = match family {
+                    x if *x == MOD_CONTROL => "Ctrl",
+                    x if *x == MOD_ALT => "Alt",
+                    x if *x == MOD_SHIFT => "Shift",
+                    _ => "Win",
+                };
+                let side = match side {
+                    Handed::Left => "Left",
+                    Handed::Right => "Right",
+                };
+                format!("{side}{family}")
+            }
+            BindingKey::Key(name) => (*name).into(),
+        }
+    }
+}
+
+/// 解析绑定串（"Alt+KeyR"、"RightAlt"、"RightAlt+RightShift"、
+/// "Control+RightShift+KeyR"……）。无法识别的记号返回 `None`。
+pub(crate) fn parse_binding(accelerator: &str) -> Option<Vec<BindingKey>> {
+    if accelerator.is_empty() {
+        return None;
+    }
+    let mut keys = Vec::new();
+    for token in accelerator.split('+') {
+        let key = match token {
+            "Control" | "Ctrl" | "CommandOrControl" => BindingKey::Modifier {
+                family: MOD_CONTROL,
+                handed: None,
+            },
+            "Alt" | "Option" => BindingKey::Modifier {
+                family: MOD_ALT,
+                handed: None,
+            },
+            "Shift" => BindingKey::Modifier {
+                family: MOD_SHIFT,
+                handed: None,
+            },
+            "Super" | "Meta" | "Win" => BindingKey::Modifier {
+                family: MOD_SUPER,
+                handed: None,
+            },
+            "LeftCtrl" => BindingKey::Modifier {
+                family: MOD_CONTROL,
+                handed: Some(Handed::Left),
+            },
+            "RightCtrl" => BindingKey::Modifier {
+                family: MOD_CONTROL,
+                handed: Some(Handed::Right),
+            },
+            "LeftAlt" => BindingKey::Modifier {
+                family: MOD_ALT,
+                handed: Some(Handed::Left),
+            },
+            "RightAlt" => BindingKey::Modifier {
+                family: MOD_ALT,
+                handed: Some(Handed::Right),
+            },
+            "LeftShift" => BindingKey::Modifier {
+                family: MOD_SHIFT,
+                handed: Some(Handed::Left),
+            },
+            "RightShift" => BindingKey::Modifier {
+                family: MOD_SHIFT,
+                handed: Some(Handed::Right),
+            },
+            "LeftWin" => BindingKey::Modifier {
+                family: MOD_SUPER,
+                handed: Some(Handed::Left),
+            },
+            "RightWin" => BindingKey::Modifier {
+                family: MOD_SUPER,
+                handed: Some(Handed::Right),
+            },
+            name => {
+                if name_to_vk(name).is_some() {
+                    BindingKey::Key(leak_name(name))
+                } else {
+                    return None;
+                }
+            }
+        };
+        keys.push(key);
+    }
+    Some(keys)
+}
+
+/// 把运行期字符串固定成 `'static str`：键名只来自本模块的静态表，
+/// 未命中的名字在 `name_to_vk` 已被拒绝。
+fn leak_name(name: &str) -> &'static str {
+    /// 与 `name_to_vk` 的具名键一一对应的静态表。
+    const NAMED: [&str; 33] = [
+        "Backspace",
+        "Tab",
+        "Enter",
+        "Pause",
+        "Escape",
+        "Space",
+        "PageUp",
+        "PageDown",
+        "End",
+        "Home",
+        "ArrowLeft",
+        "ArrowUp",
+        "ArrowRight",
+        "ArrowDown",
+        "Insert",
+        "Delete",
+        "CapsLock",
+        "PrintScreen",
+        "ScrollLock",
+        "ContextMenu",
+        "NumpadAdd",
+        "NumpadSubtract",
+        "Semicolon",
+        "Equal",
+        "Comma",
+        "Minus",
+        "Period",
+        "Slash",
+        "Backquote",
+        "BracketLeft",
+        "Backslash",
+        "BracketRight",
+        "Quote",
+    ];
+    LETTERS
+        .iter()
+        .chain(DIGITS.iter())
+        .chain(FUNCTION_KEYS.iter())
+        .chain(NAMED.iter())
+        .find(|candidate| **candidate == name)
+        .copied()
+        .unwrap_or("")
+}
+
+/// 键名到虚拟键码（`key_kind` 的反向表，含保留组合需要的 Tab/Escape）。
+pub(crate) fn name_to_vk(name: &str) -> Option<u16> {
+    if let Some(letter) = name.strip_prefix("Key")
+        && let Some(letter) = letter.chars().next()
+        && letter.is_ascii_uppercase()
+        && name.len() == 4
+    {
+        return Some(letter as u16);
+    }
+    if let Some(digit) = name.strip_prefix("Digit")
+        && let Ok(digit) = digit.parse::<u16>()
+        && name.len() == 7
+    {
+        return Some(0x30 + digit);
+    }
+    if let Some(index) = name.strip_prefix('F')
+        && let Ok(index) = index.parse::<u16>()
+        && (1..=24).contains(&index)
+    {
+        return Some(0x6F + index);
+    }
+    Some(match name {
+        "Backspace" => 0x08,
+        "Tab" => 0x09,
+        "Enter" => 0x0D,
+        "Pause" => 0x13,
+        "Escape" => 0x1B,
+        "Space" => 0x20,
+        "PageUp" => 0x21,
+        "PageDown" => 0x22,
+        "End" => 0x23,
+        "Home" => 0x24,
+        "ArrowLeft" => 0x25,
+        "ArrowUp" => 0x26,
+        "ArrowRight" => 0x27,
+        "ArrowDown" => 0x28,
+        "Insert" => 0x2D,
+        "Delete" => 0x2E,
+        "CapsLock" => 0x14,
+        "PrintScreen" => 0x2C,
+        "ScrollLock" => 0x91,
+        "ContextMenu" => 0x5D,
+        "NumpadAdd" => 0x6B,
+        "NumpadSubtract" => 0x6D,
+        "Semicolon" => 0xBA,
+        "Equal" => 0xBB,
+        "Comma" => 0xBC,
+        "Minus" => 0xBD,
+        "Period" => 0xBE,
+        "Slash" => 0xBF,
+        "Backquote" => 0xC0,
+        "BracketLeft" => 0xDB,
+        "Backslash" => 0xDC,
+        "BracketRight" => 0xDD,
+        "Quote" => 0xDE,
+        _ => return None,
+    })
+}
+
+/// 物理槽位（vk + 左右侧）转绑定键名：修饰键始终输出带左右的精确名称，
+/// 普通键输出键名；无法命名的槽位返回 `None`。
+fn slot_binding_key(slot: u32) -> Option<BindingKey> {
+    let vk = (slot & 0xFFFF) as u16;
+    let right = (slot >> 16) & 1 == 1;
+    let side = if right { Handed::Right } else { Handed::Left };
+    match key_kind(vk) {
+        CaptureKind::Modifier(family) => Some(BindingKey::Modifier {
+            family,
+            handed: Some(side),
+        }),
+        CaptureKind::Key(name) => Some(BindingKey::Key(name)),
+        CaptureKind::Cancel | CaptureKind::Ignored => None,
+    }
+}
+
+/// 录入峰值集合 → 绑定串。修饰键按家族顺序（Control、Alt、Shift、Win）
+/// 排在前，普通键按槽位顺序排后；`handed` 为真时修饰键使用带左右的
+/// 精确名称（录音快捷键，VoiceDictation 语义），为假时使用泛指家族名
+/// （听写快捷键，兼容旧字符串）。
+fn binding_string(peak: &BTreeSet<u32>, handed: bool) -> Option<String> {
+    let mut parts = Vec::with_capacity(peak.len());
+    for family in [MOD_CONTROL, MOD_ALT, MOD_SHIFT, MOD_SUPER] {
+        for slot in peak {
+            if let Some(BindingKey::Modifier {
+                family: slot_family,
+                ..
+            }) = slot_binding_key(*slot)
+                && slot_family == family
+            {
+                let name = if handed {
+                    slot_binding_key(*slot)?.normalized_name()
+                } else {
+                    family_name(family).to_string()
+                };
+                parts.push(name);
+            }
+        }
+    }
+    for slot in peak {
+        if let Some(BindingKey::Key(name)) = slot_binding_key(*slot) {
+            parts.push(name.to_string());
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("+"))
+    }
+}
+
+/// VoiceDictation 式录入状态机：记录按下的键集合与峰值集合，第一次有
+/// “按下的键”松开时提交峰值集合（单独一个修饰键也提交，例如只按右 Alt
+/// → "RightAlt"）。Esc/Tab 取消；自动重复忽略。运行在主线程，钩子线程
+/// 只转发分类好的事件。`handed_modifiers` 决定修饰键输出带左右的精确
+/// 名称（录音快捷键）还是泛指家族名（听写快捷键，兼容旧字符串，且要求
+/// 峰值集合里至少有一个非修饰键才提交）。
 #[derive(Debug, Default)]
 pub(crate) struct ChordCapture {
     tab_cancels: bool,
+    handed_modifiers: bool,
     pressed: BTreeSet<u32>,
-    peak_mods: u8,
-    peak_key: Option<&'static str>,
+    peak: BTreeSet<u32>,
     finished: bool,
 }
 
 impl ChordCapture {
-    pub(crate) fn new(tab_cancels: bool) -> Self {
+    pub(crate) fn new(tab_cancels: bool, handed_modifiers: bool) -> Self {
         Self {
             tab_cancels,
+            handed_modifiers,
             ..Default::default()
         }
     }
@@ -180,7 +520,7 @@ impl ChordCapture {
     fn key_down(&mut self, event: HookEvent) -> CaptureTransition {
         let slot = physical_slot(event);
         if self.pressed.contains(&slot) {
-            // Auto-repeat: the same physical key is already down.
+            // 自动重复：同一物理键已经按住。
             return CaptureTransition::None;
         }
         let kind = match key_kind(event.vk) {
@@ -192,20 +532,14 @@ impl ChordCapture {
                 self.finished = true;
                 CaptureTransition::Cancel
             }
-            CaptureKind::Modifier(bit) => {
+            CaptureKind::Modifier(_) | CaptureKind::Key(_) => {
                 self.pressed.insert(slot);
-                self.peak_mods |= bit;
-                CaptureTransition::None
-            }
-            CaptureKind::Key(name) => {
-                self.pressed.insert(slot);
-                if self.peak_key.is_none() {
-                    self.peak_key = Some(name);
-                }
+                self.peak.insert(slot);
                 CaptureTransition::None
             }
             CaptureKind::Ignored => {
-                self.pressed.insert(slot);
+                // 无法命名的键完全跳过（VoiceDictation 语义）：不进入
+                // pressed/peak，其松开也不触发提交。
                 CaptureTransition::None
             }
         }
@@ -213,76 +547,151 @@ impl ChordCapture {
 
     fn key_up(&mut self, event: HookEvent) -> CaptureTransition {
         if matches!(key_kind(event.vk), CaptureKind::Cancel) {
-            // Escape/Tab "up" never submits; cancel already fired on "down".
+            // Esc/Tab 的“松开”从不提交；取消在“按下”时已经发生。
             return CaptureTransition::None;
         }
-        self.pressed.remove(&physical_slot(event));
-        if let Some(key) = self.peak_key {
-            self.finished = true;
-            CaptureTransition::Submit(accelerator(self.peak_mods, key))
-        } else {
-            self.peak_mods = live_modifiers(&self.pressed);
-            CaptureTransition::None
+        if !self.pressed.remove(&physical_slot(event)) {
+            return CaptureTransition::None;
+        }
+        if self.peak.is_empty() {
+            return CaptureTransition::None;
+        }
+        if !self.handed_modifiers
+            && !self
+                .peak
+                .iter()
+                .any(|slot| matches!(slot_binding_key(*slot), Some(BindingKey::Key(_))))
+        {
+            // 泛指模式（听写）不接受纯修饰键组合：清掉峰值继续等待，
+            // 与旧行为一致（用户必须按出含普通键的组合）。
+            self.peak.clear();
+            return CaptureTransition::None;
+        }
+        self.finished = true;
+        match binding_string(&self.peak, self.handed_modifiers) {
+            Some(binding) => CaptureTransition::Submit(binding),
+            None => CaptureTransition::Cancel,
         }
     }
 
-    /// Keep capturing after a submit (e.g. the shortcut is taken and the user
-    /// must try again) while modifiers are still held down.
+    /// 提交后继续录入（例如组合键被占用需要重试）：仍在按住的键重新
+    /// 构成峰值集合的起点。
     #[cfg(test)]
     pub(crate) fn restart_after_submit(&mut self) {
         self.finished = false;
-        self.peak_key = None;
-        self.peak_mods = live_modifiers(&self.pressed);
+        self.peak = self.pressed.clone();
     }
 }
 
-/// A parsed trigger binding: modifier family bits plus the main key's
-/// virtual-key code, so the hook path can match it against the live chord.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 钩子路径的触发绑定：解析后的绑定键序列，可表达左右区分的修饰键与
+/// 纯修饰键组合（这两类 RegisterHotKey 无法表达）。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TriggerBinding {
-    mods: u8,
-    vk: u16,
+    keys: Vec<BindingKey>,
 }
 
 impl TriggerBinding {
-    /// Parses an accelerator string like `Control+Alt+KeyJ`. Returns `None`
-    /// when the string does not map onto the hook's key coverage.
-    #[cfg(target_os = "windows")]
+    /// 解析 "Control+Alt+KeyJ"、"RightAlt"、"RightAlt+RightShift" 这类绑定串。
+    /// 无法映射到钩子键位覆盖时返回 `None`。
     pub(crate) fn parse(accelerator: &str) -> Option<Self> {
-        use global_hotkey::hotkey::{HotKey, Modifiers};
+        parse_binding(accelerator).map(|keys| Self { keys })
+    }
 
-        let hotkey = accelerator.parse::<HotKey>().ok()?;
-        let mut mods = 0;
-        if hotkey.mods.contains(Modifiers::CONTROL) {
-            mods |= MOD_CONTROL;
-        }
-        if hotkey.mods.contains(Modifiers::ALT) {
-            mods |= MOD_ALT;
-        }
-        if hotkey.mods.contains(Modifiers::SHIFT) {
-            mods |= MOD_SHIFT;
-        }
-        if hotkey.mods.contains(Modifiers::SUPER) {
-            mods |= MOD_SUPER;
-        }
-        let vk = code_to_vk(&hotkey.key)?;
-        Some(Self { mods, vk })
+    /// 是否全部由修饰键组成（单独或纯修饰组合，例如 "RightAlt"）。
+    fn all_modifiers(&self) -> bool {
+        self.keys
+            .iter()
+            .all(|key| matches!(key, BindingKey::Modifier { .. }))
+    }
+
+    /// 是否包含 Alt 家族（含左右与泛指）。
+    fn involves_alt(&self) -> bool {
+        self.keys.iter().any(|key| {
+            matches!(
+                key,
+                BindingKey::Modifier { family, .. } if *family == MOD_ALT
+            )
+        })
     }
 }
 
-/// Whether a hook event sequence fired the bound shortcut.
+/// 绑定串是否只能由钩子路径表达（含左右区分的修饰键，或纯修饰键组合）。
+/// 这类绑定 RegisterHotKey 注册不了，也不存在“被其他程序注册占用”一说。
+pub(crate) fn hook_only_binding(accelerator: &str) -> bool {
+    match parse_binding(accelerator) {
+        Some(keys) => {
+            keys.iter().any(|key| {
+                matches!(
+                    key,
+                    BindingKey::Modifier {
+                        handed: Some(_),
+                        ..
+                    }
+                )
+            }) || keys
+                .iter()
+                .all(|key| matches!(key, BindingKey::Modifier { .. }))
+        }
+        None => false,
+    }
+}
+
+/// 钩子事件序列对绑定键的处理结果。`InjectMenuMask` 表示需要在 Alt
+/// 仍按住期间注入一次菜单屏蔽键（防止松开 Alt 激活前台窗口菜单栏）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TriggerDecision {
     None,
     Triggered,
+    InjectMenuMask,
 }
 
-/// VoiceDictation-style trigger state machine for the recording shortcut
-/// when the keyboard-hook fallback owns it: the chord fires once the user
-/// presses exactly the bound combination and then releases the first key of
-/// it, as long as the chord was never contaminated (extra or unmapped keys)
-/// and no AltGr (Ctrl + RightAlt) took part. Fully releasing the chord
-/// rearms the machine for the next trigger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChordMatch {
+    /// 按住集合与绑定完全一致。
+    Exact,
+    /// 按住集合是绑定的前缀（键还不够）。
+    Prefix,
+    /// 出现绑定之外的键。
+    Other,
+}
+
+fn binding_key_matches(key: &BindingKey, vk: u16, right: bool) -> bool {
+    match key {
+        BindingKey::Modifier { family, handed } => {
+            key_kind(vk) == CaptureKind::Modifier(*family)
+                && handed
+                    .is_none_or(|side| side == if right { Handed::Right } else { Handed::Left })
+        }
+        BindingKey::Key(name) => name_to_vk(name) == Some(vk),
+    }
+}
+
+fn chord_matches(pressed: &BTreeSet<u32>, keys: &[BindingKey]) -> ChordMatch {
+    let mut remaining: Vec<&BindingKey> = keys.iter().collect();
+    for slot in pressed {
+        let vk = (slot & 0xFFFF) as u16;
+        let right = (slot >> 16) & 1 == 1;
+        match remaining
+            .iter()
+            .position(|key| binding_key_matches(key, vk, right))
+        {
+            Some(index) => {
+                remaining.remove(index);
+            }
+            None => return ChordMatch::Other,
+        }
+    }
+    if remaining.is_empty() {
+        ChordMatch::Exact
+    } else {
+        ChordMatch::Prefix
+    }
+}
+
+/// VoiceDictation 式触发状态机（钩子回退拥有录音快捷键时使用）：
+/// 按下集合精确等于绑定组合即武装，第一次松开触发一次，直到全部松开
+/// 才重新武装；期间出现多余键（污染）或 AltGr（Ctrl+右 Alt）都不触发。
+/// 纯修饰键且含 Alt 的绑定在武装时要求注入一次菜单屏蔽键。
 #[derive(Debug, Default)]
 pub(crate) struct TriggerMachine {
     binding: Option<TriggerBinding>,
@@ -290,6 +699,7 @@ pub(crate) struct TriggerMachine {
     contaminated: bool,
     armed: bool,
     altgr: bool,
+    menu_mask_sent: bool,
 }
 
 impl TriggerMachine {
@@ -299,6 +709,7 @@ impl TriggerMachine {
         self.contaminated = false;
         self.armed = false;
         self.altgr = false;
+        self.menu_mask_sent = false;
     }
 
     fn contaminate(&mut self) {
@@ -306,16 +717,15 @@ impl TriggerMachine {
         self.armed = false;
     }
 
-    /// AltGr is delivered as Ctrl + right Alt and must never fire bindings.
-    /// Right Alt arrives either as VK_RMENU directly or as VK_MENU with the
-    /// extended flag; both physical slots count.
+    /// AltGr 以 Ctrl+右 Alt 送出，永远不触发任何绑定。右 Alt 或以
+    /// VK_RMENU 直达、或以带扩展标志的 VK_MENU 到达，两个物理槽位都算。
     fn altgr_active(&self) -> bool {
         let right_alt = self.pressed.contains(&(u32::from(VK_RMENU) | (1 << 16)))
             || self.pressed.contains(&(u32::from(VK_MENU) | (1 << 16)));
         right_alt && live_modifiers(&self.pressed) & MOD_CONTROL != 0
     }
 
-    fn evaluate_down(&mut self, binding: TriggerBinding) {
+    fn evaluate_down(&mut self, binding: &TriggerBinding) {
         if self.altgr {
             self.contaminate();
             return;
@@ -329,57 +739,48 @@ impl TriggerMachine {
             self.armed = false;
             return;
         }
-        let mods = live_modifiers(&self.pressed);
-        let mut main_keys = 0u32;
-        for slot in &self.pressed {
-            match key_kind((slot & 0xFFFF) as u16) {
-                CaptureKind::Modifier(_) => {}
-                CaptureKind::Key(_) | CaptureKind::Cancel | CaptureKind::Ignored => {
-                    if (slot & 0xFFFF) as u16 == binding.vk {
-                        main_keys += 1;
-                    } else {
-                        self.contaminate();
-                        return;
-                    }
-                }
-            }
-        }
-        if mods == binding.mods && main_keys == 1 {
-            self.armed = true;
-        } else if mods & !binding.mods == 0 && main_keys == 0 {
-            // A prefix of the bound chord; wait for the remaining keys.
-            self.armed = false;
-        } else {
-            self.contaminate();
+        match chord_matches(&self.pressed, &binding.keys) {
+            ChordMatch::Exact => self.armed = true,
+            ChordMatch::Prefix => self.armed = false,
+            ChordMatch::Other => self.contaminate(),
         }
     }
 
     pub(crate) fn event(&mut self, event: HookEvent) -> TriggerDecision {
-        use TriggerDecision::{None, Triggered};
-
-        let Some(binding) = self.binding else {
-            return None;
+        let Some(binding) = self.binding.clone() else {
+            return TriggerDecision::None;
         };
         let slot = physical_slot(event);
         if event.down {
             if self.pressed.contains(&slot) {
-                // Auto-repeat: the same physical key is already down.
-                return None;
+                // 自动重复：同一物理键已经按住。
+                return TriggerDecision::None;
             }
             if matches!(key_kind(event.vk), CaptureKind::Ignored) && !self.pressed.is_empty() {
                 self.contaminate();
-                return None;
+                return TriggerDecision::None;
             }
             self.pressed.insert(slot);
-            self.evaluate_down(binding);
-            None
+            self.evaluate_down(&binding);
+            // 纯修饰键且含 Alt 的绑定：武装后、Alt 仍按住期间注入一次
+            // 菜单屏蔽键，防止松开 Alt 时激活前台窗口的菜单栏。
+            // AltGr 组合（Ctrl+右 Alt）在上面已经被污染，不会走到这里。
+            if self.armed
+                && !self.menu_mask_sent
+                && binding.all_modifiers()
+                && binding.involves_alt()
+            {
+                self.menu_mask_sent = true;
+                return TriggerDecision::InjectMenuMask;
+            }
+            TriggerDecision::None
         } else {
             if !self.pressed.remove(&slot) {
-                return None;
+                return TriggerDecision::None;
             }
             let fire = self.armed && !self.contaminated && !self.altgr;
             if fire {
-                // Block a second fire until the chord is fully released.
+                // 全部松开前不再触发第二次。
                 self.contaminate();
             }
             if self.pressed.is_empty() {
@@ -387,8 +788,13 @@ impl TriggerMachine {
                 self.contaminated = false;
                 self.armed = false;
                 self.altgr = false;
+                self.menu_mask_sent = false;
             }
-            if fire { Triggered } else { None }
+            if fire {
+                TriggerDecision::Triggered
+            } else {
+                TriggerDecision::None
+            }
         }
     }
 }
@@ -481,11 +887,11 @@ mod session {
         }
     }
 
-    pub(super) fn hookable(flags: KBDLLHOOKSTRUCT_FLAGS) -> bool {
-        // Lower-integrity injected events never come from the user's keyboard.
-        // Plain injected events are kept so scripted end-to-end tests can
-        // exercise capture; Anarlog never synthesizes keys itself.
-        !flags.contains(LLKHF_LOWER_IL_INJECTED)
+    pub(super) fn hookable(flags: KBDLLHOOKSTRUCT_FLAGS, extra_info: usize) -> bool {
+        // 低完整性注入的事件不可能来自用户的键盘。普通注入事件保留，
+        // 让脚本化的端到端测试能驱动录入与触发；Anarlog 自己只合成菜单
+        // 屏蔽键，用 dwExtraInfo 标记并在钩子里忽略它。
+        !flags.contains(LLKHF_LOWER_IL_INJECTED) && extra_info != super::MENU_MASK_EXTRA_INFO
     }
     unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0
@@ -516,7 +922,7 @@ mod session {
             _ => return None,
         };
         let data = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        if !hookable(data.flags) {
+        if !hookable(data.flags, data.dwExtraInfo) {
             return None;
         }
         Some(HookEvent {
@@ -797,29 +1203,58 @@ mod tests {
         assert_eq!(decisions, vec![TriggerDecision::None; 4]);
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn trigger_binding_parse_maps_accelerators() {
+        use super::Handed;
+
         assert_eq!(
             TriggerBinding::parse("Control+Alt+KeyJ"),
             Some(TriggerBinding {
-                mods: MOD_CONTROL | MOD_ALT,
-                vk: 0x4A,
+                keys: vec![
+                    BindingKey::Modifier {
+                        family: MOD_CONTROL,
+                        handed: None
+                    },
+                    BindingKey::Modifier {
+                        family: MOD_ALT,
+                        handed: None
+                    },
+                    BindingKey::Key("KeyJ"),
+                ],
+            })
+        );
+        // 右 Alt 单键（VoiceDictation 的默认听写键）与左右组合都能解析。
+        assert_eq!(
+            TriggerBinding::parse("RightAlt"),
+            Some(TriggerBinding {
+                keys: vec![BindingKey::Modifier {
+                    family: MOD_ALT,
+                    handed: Some(Handed::Right),
+                }],
             })
         );
         assert_eq!(
-            TriggerBinding::parse("Shift+KeyR"),
+            TriggerBinding::parse("RightAlt+RightShift"),
             Some(TriggerBinding {
-                mods: MOD_SHIFT,
-                vk: 0x52,
+                keys: vec![
+                    BindingKey::Modifier {
+                        family: MOD_ALT,
+                        handed: Some(Handed::Right),
+                    },
+                    BindingKey::Modifier {
+                        family: MOD_SHIFT,
+                        handed: Some(Handed::Right),
+                    },
+                ],
             })
         );
+        assert_eq!(TriggerBinding::parse("RightAlt+F9").is_some(), true);
         assert_eq!(TriggerBinding::parse("not-a-key"), None);
     }
 
     #[test]
     fn submits_peak_chord_on_first_key_release() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let transitions = feed(
             &mut machine,
             &[down(VK_CONTROL), down(VK_MENU), down(VK_R), up(VK_R)],
@@ -830,14 +1265,24 @@ mod tests {
                 CaptureTransition::None,
                 CaptureTransition::None,
                 CaptureTransition::None,
-                CaptureTransition::Submit("Control+Alt+KeyR".into()),
+                CaptureTransition::Submit("LeftCtrl+LeftAlt+KeyR".into()),
             ]
+        );
+        // 泛指模式（听写）同一和弦输出泛指家族名，保持旧字符串兼容。
+        let mut machine = ChordCapture::new(true, false);
+        let transitions = feed(
+            &mut machine,
+            &[down(VK_CONTROL), down(VK_MENU), down(VK_R), up(VK_R)],
+        );
+        assert_eq!(
+            transitions.last(),
+            Some(&CaptureTransition::Submit("Control+Alt+KeyR".into()))
         );
     }
 
     #[test]
     fn subsequent_releases_do_not_submit_again() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         feed(
             &mut machine,
             &[down(VK_CONTROL), down(VK_MENU), down(VK_R), up(VK_R)],
@@ -849,7 +1294,7 @@ mod tests {
 
     #[test]
     fn escape_cancels() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         assert_eq!(machine.event(down(VK_CONTROL)), CaptureTransition::None);
         assert_eq!(machine.event(down(VK_ESCAPE)), CaptureTransition::Cancel);
         assert_eq!(machine.event(up(VK_ESCAPE)), CaptureTransition::None);
@@ -857,10 +1302,10 @@ mod tests {
 
     #[test]
     fn tab_cancels_only_when_no_focus_stops() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         assert_eq!(machine.event(down(VK_TAB)), CaptureTransition::Cancel);
 
-        let mut machine = ChordCapture::new(false);
+        let mut machine = ChordCapture::new(false, false);
         assert_eq!(machine.event(down(VK_TAB)), CaptureTransition::None);
         let transitions = feed(&mut machine, &[down(VK_CONTROL), down(VK_K), up(VK_K)]);
         assert_eq!(
@@ -875,7 +1320,7 @@ mod tests {
 
     #[test]
     fn auto_repeat_is_ignored() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         feed(
             &mut machine,
             &[down(VK_CONTROL), down(VK_CONTROL), down(VK_CONTROL)],
@@ -886,14 +1331,56 @@ mod tests {
             vec![
                 CaptureTransition::None,
                 CaptureTransition::None,
-                CaptureTransition::Submit("Control+KeyR".into()),
+                CaptureTransition::Submit("LeftCtrl+KeyR".into()),
             ]
         );
     }
 
     #[test]
-    fn modifier_only_release_keeps_waiting() {
-        let mut machine = ChordCapture::new(true);
+    fn modifier_only_release_behaves_per_mode() {
+        // 录音模式（VoiceDictation 语义）：单独按右 Alt，松开即提交
+        // "RightAlt"。
+        let mut machine = ChordCapture::new(true, true);
+        assert_eq!(
+            machine.event(extended_down(VK_MENU)),
+            CaptureTransition::None
+        );
+        // 右 Alt 的松开事件同样带 extended 标志（Windows 对成对事件一致）。
+        assert_eq!(
+            machine.event(HookEvent {
+                down: false,
+                vk: VK_MENU,
+                extended: true,
+                scan: 0x38,
+            }),
+            CaptureTransition::Submit("RightAlt".into())
+        );
+        // 左 Alt 同理提交 "LeftAlt"；右 Alt+右 Shift 提交两键组合。
+        let mut machine = ChordCapture::new(true, true);
+        let transitions = feed(
+            &mut machine,
+            &[
+                extended_down(VK_MENU),
+                HookEvent {
+                    down: true,
+                    vk: VK_SHIFT,
+                    extended: false,
+                    scan: 0x36,
+                },
+                HookEvent {
+                    down: false,
+                    vk: VK_SHIFT,
+                    extended: false,
+                    scan: 0x36,
+                },
+            ],
+        );
+        assert_eq!(
+            transitions.last(),
+            Some(&CaptureTransition::Submit("RightAlt+RightShift".into()))
+        );
+        // 泛指模式（听写）：纯修饰键组合不提交，继续等待普通键。
+        let mut machine = ChordCapture::new(true, false);
         assert_eq!(machine.event(down(VK_MENU)), CaptureTransition::None);
         assert_eq!(machine.event(up(VK_MENU)), CaptureTransition::None);
         let transitions = feed(&mut machine, &[down(VK_CONTROL), down(VK_K), up(VK_K)]);
@@ -905,14 +1392,14 @@ mod tests {
 
     #[test]
     fn first_non_modifier_key_wins_the_chord() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let transitions = feed(&mut machine, &[down(VK_R), down(VK_K), up(VK_K), up(VK_R)]);
         assert_eq!(
             transitions,
             vec![
                 CaptureTransition::None,
                 CaptureTransition::None,
-                CaptureTransition::Submit("KeyR".into()),
+                CaptureTransition::Submit("KeyK+KeyR".into()),
                 CaptureTransition::None,
             ]
         );
@@ -920,7 +1407,7 @@ mod tests {
 
     #[test]
     fn restart_after_submit_keeps_held_modifiers() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         feed(
             &mut machine,
             &[down(VK_CONTROL), down(VK_MENU), down(VK_R), up(VK_R)],
@@ -931,27 +1418,27 @@ mod tests {
             transitions,
             vec![
                 CaptureTransition::None,
-                CaptureTransition::Submit("Control+Alt+KeyK".into()),
+                CaptureTransition::Submit("LeftCtrl+LeftAlt+KeyK".into()),
             ]
         );
     }
 
     #[test]
     fn right_alt_is_alt() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let transitions = feed(
             &mut machine,
             &[extended_down(VK_MENU), down(VK_R), up(VK_R)],
         );
         assert_eq!(
             transitions.last(),
-            Some(&CaptureTransition::Submit("Alt+KeyR".into()))
+            Some(&CaptureTransition::Submit("RightAlt+KeyR".into()))
         );
     }
 
     #[test]
     fn right_shift_uses_scan_code() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let right = HookEvent {
             down: true,
             vk: VK_SHIFT,
@@ -961,7 +1448,7 @@ mod tests {
         let transitions = feed(&mut machine, &[right, down(VK_R), up(VK_R)]);
         assert_eq!(
             transitions.last(),
-            Some(&CaptureTransition::Submit("Shift+KeyR".into()))
+            Some(&CaptureTransition::Submit("RightShift+KeyR".into()))
         );
     }
 
@@ -989,20 +1476,30 @@ mod tests {
 
     #[test]
     fn left_and_right_modifiers_are_distinct_slots() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let left = down(VK_CONTROL);
         let right = extended_down(VK_CONTROL);
         feed(&mut machine, &[left, right, left]);
         let transitions = feed(&mut machine, &[down(VK_R), up(VK_R)]);
         assert_eq!(
             transitions.last(),
-            Some(&CaptureTransition::Submit("Control+KeyR".into()))
+            Some(&CaptureTransition::Submit("LeftCtrl+RightCtrl+KeyR".into()))
         );
     }
 
     #[test]
     fn unmapped_keys_do_not_submit() {
-        let mut machine = ChordCapture::new(true);
+        // 无法命名的键完全跳过：其按下/松开都不影响录入状态。
+        let mut machine = ChordCapture::new(true, true);
+        let transitions = feed(
+            &mut machine,
+            &[down(0x60), up(0x60), down(VK_CONTROL), up(VK_CONTROL)],
+        );
+        assert_eq!(transitions[0], CaptureTransition::None);
+        assert_eq!(transitions[1], CaptureTransition::None);
+        // 泛指模式：Ctrl+无名键后松开无名键，再松开 Ctrl 不提交
+        // （纯修饰键组合在泛指模式不可用）。
+        let mut machine = ChordCapture::new(true, false);
         let transitions = feed(
             &mut machine,
             &[down(VK_CONTROL), down(0x60), up(0x60), up(VK_CONTROL)],
@@ -1036,56 +1533,57 @@ mod tests {
                 "vk={vk:#06x}"
             );
         }
-        let mut machine = ChordCapture::new(true);
-        // Ctrl+Alt+K with Alt delivered as VK_LMENU must submit Ctrl+Alt+K.
+        let mut machine = ChordCapture::new(true, true);
+        // Ctrl+Alt+K with Alt delivered as VK_LMENU must submit
+        // LeftCtrl+LeftAlt+KeyK（0xA4 即 VK_LMENU，归属左 Alt 家族）。
         let transitions = feed(
             &mut machine,
             &[down(VK_CONTROL), down(0xA4), down(VK_K), up(VK_K)],
         );
         assert_eq!(
             transitions.last(),
-            Some(&CaptureTransition::Submit("Control+Alt+KeyK".into()))
+            Some(&CaptureTransition::Submit("LeftCtrl+LeftAlt+KeyK".into()))
         );
     }
 
     #[test]
     fn maps_function_digits_and_punctuation() {
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let transitions = feed(&mut machine, &[down(VK_CONTROL), down(0x70), up(0x70)]);
         assert_eq!(
             transitions.last(),
-            Some(&CaptureTransition::Submit("Control+F1".into()))
+            Some(&CaptureTransition::Submit("LeftCtrl+F1".into()))
         );
 
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let transitions = feed(&mut machine, &[down(0x32), up(0x32)]);
         assert_eq!(
             transitions.last(),
             Some(&CaptureTransition::Submit("Digit2".into()))
         );
 
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let transitions = feed(&mut machine, &[down(0x7B), up(0x7B)]);
         assert_eq!(
             transitions.last(),
             Some(&CaptureTransition::Submit("F12".into()))
         );
 
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let transitions = feed(&mut machine, &[down(0xBA), up(0xBA)]);
         assert_eq!(
             transitions.last(),
             Some(&CaptureTransition::Submit("Semicolon".into()))
         );
 
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let transitions = feed(&mut machine, &[down(0x20), up(0x20)]);
         assert_eq!(
             transitions.last(),
             Some(&CaptureTransition::Submit("Space".into()))
         );
 
-        let mut machine = ChordCapture::new(true);
+        let mut machine = ChordCapture::new(true, true);
         let transitions = feed(&mut machine, &[down(0x0D), up(0x0D)]);
         assert_eq!(
             transitions.last(),
@@ -1135,10 +1633,18 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::{
             KBDLLHOOKSTRUCT_FLAGS, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED,
         };
-        assert!(session::hookable(KBDLLHOOKSTRUCT_FLAGS(0)));
-        assert!(session::hookable(LLKHF_EXTENDED));
-        assert!(session::hookable(LLKHF_INJECTED));
-        assert!(!session::hookable(LLKHF_LOWER_IL_INJECTED));
-        assert!(!session::hookable(LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED));
+        assert!(session::hookable(KBDLLHOOKSTRUCT_FLAGS(0), 0));
+        assert!(session::hookable(LLKHF_EXTENDED, 0));
+        assert!(session::hookable(LLKHF_INJECTED, 0));
+        assert!(!session::hookable(LLKHF_LOWER_IL_INJECTED, 0));
+        assert!(!session::hookable(
+            LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED,
+            0
+        ));
+        // 我们自己注入的菜单屏蔽键（dwExtraInfo 打标）也要忽略。
+        assert!(!session::hookable(
+            KBDLLHOOKSTRUCT_FLAGS(0),
+            MENU_MASK_EXTRA_INFO
+        ));
     }
 }

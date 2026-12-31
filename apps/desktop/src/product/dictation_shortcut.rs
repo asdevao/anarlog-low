@@ -125,6 +125,14 @@ pub fn labels(shortcut: &str) -> Vec<String> {
                 "RightCommand" => {
                     crate::i18n::t_static(crate::i18n::active_locale(), "Right Command")
                 }
+                "LeftCtrl" => crate::i18n::t_static(crate::i18n::active_locale(), "Left Ctrl"),
+                "RightCtrl" => crate::i18n::t_static(crate::i18n::active_locale(), "Right Ctrl"),
+                "LeftAlt" => crate::i18n::t_static(crate::i18n::active_locale(), "Left Alt"),
+                "RightAlt" => crate::i18n::t_static(crate::i18n::active_locale(), "Right Alt"),
+                "LeftShift" => crate::i18n::t_static(crate::i18n::active_locale(), "Left Shift"),
+                "RightShift" => crate::i18n::t_static(crate::i18n::active_locale(), "Right Shift"),
+                "LeftWin" => crate::i18n::t_static(crate::i18n::active_locale(), "Left Win"),
+                "RightWin" => crate::i18n::t_static(crate::i18n::active_locale(), "Right Win"),
                 "ArrowLeft" => "←",
                 "ArrowRight" => "→",
                 "ArrowUp" => "↑",
@@ -250,7 +258,8 @@ mod tests {
         use crate::platform::shortcut_capture::{ChordCapture, HookEvent};
 
         fn hook_chord(vks: &[u16]) -> Option<String> {
-            let mut machine = ChordCapture::new(true);
+            // 听写快捷键走泛指修饰键模式，与窗口路径的旧字符串一致。
+            let mut machine = ChordCapture::new(true, false);
             for vk in vks {
                 assert_eq!(
                     machine.event(HookEvent {

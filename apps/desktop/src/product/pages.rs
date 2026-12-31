@@ -2953,6 +2953,7 @@ impl PreferencesView {
         };
         self.hook_capture = Some(crate::platform::shortcut_capture::ChordCapture::new(
             self.recorder_stops(target) == 0,
+            matches!(target, ShortcutCapture::Recording),
         ));
         self.capture_session = Some(session);
         cx.spawn(async move |this, cx| {
@@ -3180,8 +3181,13 @@ impl PreferencesView {
         if crate::recording_shortcut::validate(shortcut).is_err() {
             return;
         }
-        let occupied =
-            crate::recording_shortcut::probe_shortcut_occupied(shortcut, cx).unwrap_or(false);
+        // 左右区分/纯修饰键的绑定 RegisterHotKey 无法表达，也不存在
+        // “被其他程序注册占用”，跳过占用探测与提示。
+        let occupied = if crate::platform::shortcut_capture::hook_only_binding(shortcut) {
+            false
+        } else {
+            crate::recording_shortcut::probe_shortcut_occupied(shortcut, cx).unwrap_or(false)
+        };
         if !occupied {
             return;
         }

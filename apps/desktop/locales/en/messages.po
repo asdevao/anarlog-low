@@ -13,6 +13,42 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+msgid "This shortcut is reserved by Windows. Choose another shortcut."
+msgstr "This shortcut is reserved by Windows. Choose another shortcut."
+
+msgid "Shortcuts can combine at most 3 keys. Choose a simpler shortcut."
+msgstr "Shortcuts can combine at most 3 keys. Choose a simpler shortcut."
+
+msgid "A single Control, Shift, or left Alt key cannot be used alone. Choose a different shortcut."
+msgstr "A single Control, Shift, or left Alt key cannot be used alone. Choose a different shortcut."
+
+msgid "Shortcuts with the Windows key are reserved by the system. Choose another shortcut."
+msgstr "Shortcuts with the Windows key are reserved by the system. Choose another shortcut."
+
+msgid "Left Alt"
+msgstr "Left Alt"
+
+msgid "Left Ctrl"
+msgstr "Left Ctrl"
+
+msgid "Left Shift"
+msgstr "Left Shift"
+
+msgid "Left Win"
+msgstr "Left Win"
+
+msgid "Right Alt"
+msgstr "Right Alt"
+
+msgid "Right Ctrl"
+msgstr "Right Ctrl"
+
+msgid "Right Shift"
+msgstr "Right Shift"
+
+msgid "Right Win"
+msgstr "Right Win"
+
 #: src/services/enhancer/summary-notification.ts
 msgid "\"{title}\" is ready to read."
 msgstr "\"{title}\" is ready to read."

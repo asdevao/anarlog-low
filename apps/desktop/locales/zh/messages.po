@@ -13,6 +13,42 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+msgid "This shortcut is reserved by Windows. Choose another shortcut."
+msgstr "这个快捷键是 Windows 保留组合，请换一个组合键。"
+
+msgid "Shortcuts can combine at most 3 keys. Choose a simpler shortcut."
+msgstr "快捷键最多只能组合 3 个键，请换一个更简单的组合键。"
+
+msgid "A single Control, Shift, or left Alt key cannot be used alone. Choose a different shortcut."
+msgstr "单独的 Ctrl、Shift 或左 Alt 不能作为快捷键，请换一个组合键。"
+
+msgid "Shortcuts with the Windows key are reserved by the system. Choose another shortcut."
+msgstr "含 Win 键的组合是系统保留的，请换一个组合键。"
+
+msgid "Left Alt"
+msgstr "左 Alt"
+
+msgid "Left Ctrl"
+msgstr "左 Ctrl"
+
+msgid "Left Shift"
+msgstr "左 Shift"
+
+msgid "Left Win"
+msgstr "左 Win"
+
+msgid "Right Alt"
+msgstr "右 Alt"
+
+msgid "Right Ctrl"
+msgstr "右 Ctrl"
+
+msgid "Right Shift"
+msgstr "右 Shift"
+
+msgid "Right Win"
+msgstr "右 Win"
+
 #: src/services/enhancer/summary-notification.ts
 msgid "\"{title}\" is ready to read."
 msgstr "“{title}”已可查看。"

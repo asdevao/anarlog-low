@@ -599,10 +599,19 @@ impl NativeEvents {
                         session = None;
                     }
                     Input::Key(event) => {
-                        if machine.event(event) == TriggerDecision::Triggered
-                            && hub.borrow().hook_trigger_armed()
-                        {
-                            let _ = sender.try_send(NativeEvent::ToggleRecording);
+                        match machine.event(event) {
+                            TriggerDecision::InjectMenuMask => {
+                                // 纯修饰键且含 Alt 的绑定：按下达匹配后立刻注入
+                                // 一次菜单屏蔽键（0xE8），防止松开 Alt 激活前台
+                                // 窗口的菜单栏。AltGr 已在状态机内排除。
+                                crate::platform::shortcut_capture::inject_menu_mask_key();
+                            }
+                            TriggerDecision::Triggered => {
+                                if hub.borrow().hook_trigger_armed() {
+                                    let _ = sender.try_send(NativeEvent::ToggleRecording);
+                                }
+                            }
+                            TriggerDecision::None => {}
                         }
                     }
                 }
