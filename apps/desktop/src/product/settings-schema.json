@@ -37,7 +37,7 @@
       "dictation",
       "hands_free"
     ],
-    "default": false
+    "default": true
   },
   "export_directory": {
     "type": "string",
