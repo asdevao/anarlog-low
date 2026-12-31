@@ -118,8 +118,8 @@ msgid "{remaining} days left"
 msgstr "还剩 {remaining} 天"
 
 #: src/product/pages.rs
-msgid "{shortcut} is already used by another app. Try a different shortcut."
-msgstr "{shortcut} 已被其他程序占用，请换一个组合键。"
+msgid "{shortcut} is also registered by another app, so both will respond. Use a different shortcut if you only want Anarlog to respond."
+msgstr "{shortcut} 也被其他程序注册了，按下去时两边都会响应。只想让 Anarlog 响应就换一个组合键。"
 
 #: src/workspace/open_note/meeting_info.rs
 msgid "{time} AM"

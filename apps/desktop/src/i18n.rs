@@ -396,8 +396,7 @@ pub fn service_error_for(
 pub const INVALID_RECORDING_SHORTCUT: &str = "Invalid recording shortcut: {error}";
 pub const RECORDING_SHORTCUT_UNAVAILABLE: &str =
     "Could not register recording shortcut. It may be used by another app: {error}";
-pub const RECORDING_SHORTCUT_TAKEN: &str =
-    "{shortcut} is already used by another app. Try a different shortcut.";
+pub const RECORDING_SHORTCUT_TAKEN: &str = "{shortcut} is also registered by another app, so both will respond. Use a different shortcut if you only want Anarlog to respond.";
 pub const DICTATION_SHORTCUT_UNAVAILABLE: &str =
     "Could not register dictation shortcut. It may be used by another app: {error}";
 pub const SHORTCUT_LISTEN_FAILED: &str = "Could not listen for global shortcuts: {error}";
