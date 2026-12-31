@@ -392,6 +392,7 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
     /// Whether the backend still owns the record binding. While the hook
     /// fallback owns it, the backend must neither register nor hold it, so
     /// the two trigger paths can never both fire.
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
     fn backend_owns_record_binding(&self, record: &str) -> bool {
         #[cfg(target_os = "windows")]
         {

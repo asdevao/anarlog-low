@@ -190,7 +190,7 @@ Linux and Windows results, the test fixture, and caveats are in [Rebuilding Anar
 | Transcription                | Your device with an on-device model or local server, or the provider you select                                                                                                                                                                                                                                                                                                                                            |
 | Notes and transcript storage | Local SQLite plus local files                                                                                                                                                                                                                                                                                                                                                                                              |
 | AI summaries and chat        | Your choice: local model, your own API key, or optional Anarlog Cloud (US)                                                                                                                                                                                                                                                                                                                                                 |
-| Sync                         | Local only without Pro. With Pro, CloudSync is on by default and starts once encryption setup finishes; turn it off in **Settings → Sync**                                                                                                                                                                                                                                                                       |
+| Sync                         | Local only without Pro. With Pro, CloudSync is on by default and starts once encryption setup finishes; turn it off in **Settings → Sync**                                                                                                                                                                                                                                                                                 |
 | Sharing                      | Only when you share, or set a folder to share new notes. A note share sends the title, meeting time, participants, and summary, keeps the summary updated while shared, and adds the recording only if you turn on **Share audio**. A folder share sends its instructions and every note inside it (the summary, or the note text when there is none), without recordings. See [Sharing](https://docs.anarlog.so/sharing). |
 
 ## How AI works
@@ -236,20 +236,20 @@ Please report security vulnerabilities privately through [GitHub private vulnera
 
 ## Repository map
 
-| Path                | What lives there                                                                       |
-| ------------------- | -------------------------------------------------------------------------------------- |
-| `apps/desktop`      | Native Rust desktop app built on GPUI                                                  |
-| `apps/web`          | anarlog.so website, account portal, and shared-note pages; not the desktop notepad     |
-| `apps/api`          | Optional hosted services for AI, sync, sharing, and integrations                       |
-| `apps/cli`          | Local CLI and MCP server                                                               |
-| `apps/mobile`       | iOS and Android client source                                                          |
-| `apps/stripe`       | Billing integration                                                                    |
-| `apps/watch/apple`  | watchOS companion source built with the mobile app                                     |
-| `crates/*`          | Rust libraries for audio capture, transcription, diarization, storage, and services    |
-| `packages/*`        | Shared TypeScript packages for the editor, mobile DB runtime, Supabase helpers, and UI |
-| `supabase/`         | Hosted authentication, sharing, sync, billing, and Cloud API data                      |
-| `skills/anarlog`    | Published agent skill for the CLI and MCP server                                       |
-| `enterprise/`       | Source-visible enterprise components, commercially licensed                            |
+| Path               | What lives there                                                                       |
+| ------------------ | -------------------------------------------------------------------------------------- |
+| `apps/desktop`     | Native Rust desktop app built on GPUI                                                  |
+| `apps/web`         | anarlog.so website, account portal, and shared-note pages; not the desktop notepad     |
+| `apps/api`         | Optional hosted services for AI, sync, sharing, and integrations                       |
+| `apps/cli`         | Local CLI and MCP server                                                               |
+| `apps/mobile`      | iOS and Android client source                                                          |
+| `apps/stripe`      | Billing integration                                                                    |
+| `apps/watch/apple` | watchOS companion source built with the mobile app                                     |
+| `crates/*`         | Rust libraries for audio capture, transcription, diarization, storage, and services    |
+| `packages/*`       | Shared TypeScript packages for the editor, mobile DB runtime, Supabase helpers, and UI |
+| `supabase/`        | Hosted authentication, sharing, sync, billing, and Cloud API data                      |
+| `skills/anarlog`   | Published agent skill for the CLI and MCP server                                       |
+| `enterprise/`      | Source-visible enterprise components, commercially licensed                            |
 
 ## Local development
 

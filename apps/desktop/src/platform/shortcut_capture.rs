@@ -7,6 +7,10 @@
 //! observes every event, so during capture we install one on a dedicated
 //! thread and run the same chord state machine on the main thread.
 
+// Only Windows wires this module into the capture path; the shared chord
+// state machine is kept compiled everywhere so the unit tests match.
+#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+
 use std::collections::BTreeSet;
 
 pub(crate) const MOD_CONTROL: u8 = 0b0001;
