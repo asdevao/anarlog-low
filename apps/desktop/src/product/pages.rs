@@ -1950,6 +1950,28 @@ impl PreferencesView {
             capturing.then(|| self.shortcut_cancel(&colors, cx)),
             clear,
         );
+        let control = match capturing
+            .then_some(self.shortcut_capture_notice.as_ref())
+            .flatten()
+        {
+            Some((notice, locale)) => div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_1()
+                .child(control)
+                .child(
+                    div()
+                        .id("recording-shortcut-taken")
+                        .debug_selector(|| "recording-shortcut-taken".into())
+                        .a11y_status_language(notice.clone(), false, locale)
+                        .text_sm()
+                        .text_color(colors.destructive)
+                        .child(notice.clone()),
+                )
+                .into_any_element(),
+            None => control.into_any_element(),
+        };
 
         div()
             .w_full()
@@ -2899,6 +2921,7 @@ impl PreferencesView {
         };
         self.set_shortcut_capture(next, cx);
         if let Some(target) = next {
+            self.start_shortcut_hook_session(target, cx);
             match target {
                 ShortcutCapture::Dictation => {
                     toasts::dismiss(DICTATION_SHORTCUT_INVALID, cx);
@@ -2913,6 +2936,80 @@ impl PreferencesView {
         cx.notify();
     }
 
+    /// Installs the `WH_KEYBOARD_LL` capture hook (Windows) so combinations
+    /// already registered by other apps as global hotkeys still reach us.
+    /// Returns without doing anything when tests run headless or the hook
+    /// cannot be installed; the focused-window path then remains the capture
+    /// mechanism.
+    #[cfg(target_os = "windows")]
+    fn start_shortcut_hook_session(&mut self, target: ShortcutCapture, cx: &mut Context<Self>) {
+        if cfg!(test) || crate::platform::os::headless() {
+            return;
+        }
+        let Some((session, events)) =
+            crate::platform::shortcut_capture::ShortcutCaptureSession::start()
+        else {
+            return;
+        };
+        self.hook_capture = Some(crate::platform::shortcut_capture::ChordCapture::new(
+            self.recorder_stops(target) == 0,
+        ));
+        self.capture_session = Some(session);
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            let mut events = events;
+            while let Some(event) = events.next().await {
+                let Ok(alive) =
+                    this.update(cx, |view, cx| view.shortcut_hook_event(target, event, cx))
+                else {
+                    break;
+                };
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn start_shortcut_hook_session(&mut self, _: ShortcutCapture, _: &mut Context<Self>) {}
+
+    /// Feeds one hook event into the chord machine. Returns `false` when the
+    /// session should stop (capture ended); the session is also dropped by
+    /// `set_shortcut_capture(None)` on submit paths that close the editor.
+    #[cfg(target_os = "windows")]
+    fn shortcut_hook_event(
+        &mut self,
+        target: ShortcutCapture,
+        event: crate::platform::shortcut_capture::HookEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::platform::shortcut_capture::CaptureTransition;
+        if self.shortcut_capture != Some(target) || self.capture_session.is_none() {
+            return false;
+        }
+        let Some(machine) = self.hook_capture.as_mut() else {
+            return false;
+        };
+        let transition = machine.event(event);
+        match transition {
+            CaptureTransition::None => true,
+            CaptureTransition::Cancel => {
+                self.set_shortcut_capture(None, cx);
+                cx.notify();
+                false
+            }
+            CaptureTransition::Submit(shortcut) => {
+                match target {
+                    ShortcutCapture::Dictation => self.save_dictation_shortcut(shortcut, cx),
+                    ShortcutCapture::Recording => self.save_recording_shortcut(shortcut, cx),
+                }
+                self.capture_session.is_some()
+            }
+        }
+    }
+
     pub(super) fn record_shortcut(
         &mut self,
         target: ShortcutCapture,
@@ -2922,6 +3019,12 @@ impl PreferencesView {
     ) {
         use super::dictation_shortcut::{Recorded, record};
         if self.shortcut_capture != Some(target) {
+            return;
+        }
+        if self.capture_session.is_some() {
+            // The low-level hook owns capture; it already observed this event,
+            // so the window path must not submit a second time.
+            cx.stop_propagation();
             return;
         }
         cx.stop_propagation();
@@ -3023,6 +3126,10 @@ impl PreferencesView {
     }
 
     pub(super) fn save_recording_shortcut(&mut self, shortcut: String, cx: &mut Context<Self>) {
+        // An occupied combination still saves: on Windows the recording
+        // trigger falls back to the keyboard hook when RegisterHotKey fails.
+        // The notice below only explains that other apps respond to it too.
+        self.note_recording_shortcut_taken(&shortcut, cx);
         self.set_shortcut_capture(None, cx);
         if super::account::is_pro(cx)
             && self.flag("dictation_enabled")
@@ -3053,6 +3160,38 @@ impl PreferencesView {
                 cx,
             ),
         }
+        cx.notify();
+    }
+
+    /// When a captured shortcut is already registered by another app,
+    /// records an inline notice explaining that other apps will also respond
+    /// to this combination. The shortcut still saves normally; this is
+    /// informational only.
+    fn note_recording_shortcut_taken(&mut self, shortcut: &str, cx: &mut Context<Self>) {
+        let dictation_conflict = super::account::is_pro(cx)
+            && self.flag("dictation_enabled")
+            && crate::recording_shortcut::hotkeys_conflict(
+                shortcut,
+                &self.text("dictation_shortcut"),
+            );
+        if dictation_conflict {
+            return;
+        }
+        if crate::recording_shortcut::validate(shortcut).is_err() {
+            return;
+        }
+        let occupied =
+            crate::recording_shortcut::probe_shortcut_occupied(shortcut, cx).unwrap_or(false);
+        if !occupied {
+            return;
+        }
+        let shortcut_label = super::dictation_shortcut::labels(shortcut).join("+");
+        let (notice, locale) = i18n::tf_resolved(
+            i18n::RECORDING_SHORTCUT_TAKEN,
+            &[("shortcut", shortcut_label.as_str())],
+            cx,
+        );
+        self.shortcut_capture_notice = Some((SharedString::from(notice), locale));
         cx.notify();
     }
 

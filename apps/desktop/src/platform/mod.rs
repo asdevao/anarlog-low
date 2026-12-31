@@ -11,6 +11,7 @@ pub mod os;
 pub mod package;
 pub mod permissions;
 pub mod process;
+pub mod shortcut_capture;
 pub mod shortcuts;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod single_instance;

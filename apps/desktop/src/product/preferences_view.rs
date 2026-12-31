@@ -103,6 +103,9 @@ pub struct PreferencesView {
     pub(super) authenticating: bool,
     pub(super) microphones: Vec<String>,
     pub(super) shortcut_capture: Option<ShortcutCapture>,
+    pub(super) hook_capture: Option<crate::platform::shortcut_capture::ChordCapture>,
+    pub(super) capture_session: Option<crate::platform::shortcut_capture::ShortcutCaptureSession>,
+    pub(super) shortcut_capture_notice: Option<(SharedString, &'static str)>,
     pub(super) dictation_shortcut_focus: gpui::FocusHandle,
     pub(super) recording_shortcut_focus: gpui::FocusHandle,
     pub(super) recorder_focus: [gpui::FocusHandle; 2],
@@ -218,6 +221,9 @@ impl PreferencesView {
             authenticating: false,
             microphones: Vec::new(),
             shortcut_capture: None,
+            hook_capture: None,
+            capture_session: None,
+            shortcut_capture_notice: None,
             dictation_shortcut_focus: cx.focus_handle(),
             recording_shortcut_focus: cx.focus_handle(),
             recorder_focus: [cx.focus_handle(), cx.focus_handle()],
@@ -1048,6 +1054,11 @@ impl PreferencesView {
         cx: &mut gpui::App,
     ) {
         self.shortcut_capture = capture;
+        // Ending capture (submit, cancel, blur, section change) must tear the
+        // hook session down so no keyboard events keep flowing.
+        self.capture_session = None;
+        self.hook_capture = None;
+        self.shortcut_capture_notice = None;
         let capturing = capture.is_some();
         if let Some(status) = crate::dictation::DictationStatus::global(cx) {
             status.update(cx, |status, cx| {

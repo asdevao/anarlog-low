@@ -243,6 +243,10 @@ pub struct NativeHandles {
     pub tray: Option<NativeTray>,
     _shortcuts: Option<Rc<RefCell<ShortcutHub<NativeShortcuts>>>>,
     _portal_outcomes: Option<Task<()>>,
+    /// Keeps the keyboard-hook trigger task (Windows) alive; it only runs
+    /// while the hook fallback owns the recording shortcut.
+    #[cfg(target_os = "windows")]
+    _hook_trigger: Option<Task<()>>,
     menus: Rc<RefCell<Option<MenuState>>>,
     update_menu: Rc<RefCell<UpdateMenu>>,
     _locale_subscription: Option<Subscription>,
@@ -452,6 +456,8 @@ impl NativeEvents {
                 let _ = sender.try_send(NativeEvent::ToggleRecording);
             }
         });
+        #[cfg(target_os = "windows")]
+        let hook_trigger_task;
         let (shortcuts, portal_outcomes_task) = match shortcuts {
             Ok(mut shortcuts) => {
                 let raw_portal_outcomes = shortcuts.take_portal_outcomes();
@@ -487,10 +493,19 @@ impl NativeEvents {
                     armed_gate,
                     cancel_active,
                 });
+                #[cfg(target_os = "windows")]
+                {
+                    hook_trigger_task =
+                        Self::spawn_hook_trigger(hub.clone(), self.sender.clone(), cx);
+                }
                 (Some(hub), fanout_task)
             }
             Err(error) => {
                 errors.push(format!("Global shortcuts: {error}"));
+                #[cfg(target_os = "windows")]
+                {
+                    hook_trigger_task = None;
+                }
                 (None, None)
             }
         };
@@ -528,6 +543,8 @@ impl NativeEvents {
                 tray,
                 _shortcuts: shortcuts,
                 _portal_outcomes: portal_outcomes_task,
+                #[cfg(target_os = "windows")]
+                _hook_trigger: hook_trigger_task,
                 menus,
                 update_menu,
                 _locale_subscription: Some(locale_subscription),
@@ -535,6 +552,63 @@ impl NativeEvents {
             },
             errors,
         )
+    }
+
+    /// Spawns the Windows keyboard-hook trigger task. It listens for hook
+    /// fallback changes from the shortcut hub and, while a fallback binding
+    /// is set, matches the live keyboard chord against it with the
+    /// VoiceDictation trigger semantics and toggles recording — the same
+    /// `NativeEvent::ToggleRecording` the RegisterHotKey route sends.
+    #[cfg(target_os = "windows")]
+    fn spawn_hook_trigger(
+        hub: Rc<RefCell<ShortcutHub<NativeShortcuts>>>,
+        sender: std::sync::mpsc::SyncSender<NativeEvent>,
+        cx: &mut App,
+    ) -> Option<Task<()>> {
+        let (fallback_tx, fallback_rx) = futures::channel::mpsc::unbounded::<Option<String>>();
+        hub.borrow_mut().set_hook_fallback_signal(fallback_tx);
+        let task = cx.spawn(async move |_| {
+            use crate::platform::shortcut_capture::{
+                HookEvent, ShortcutCaptureSession, TriggerBinding, TriggerDecision, TriggerMachine,
+            };
+            use futures::StreamExt as _;
+            use futures::stream::SelectAll;
+
+            enum Input {
+                Fallback(Option<String>),
+                Key(HookEvent),
+            }
+
+            let mut inputs = SelectAll::new();
+            inputs.push(fallback_rx.map(Input::Fallback).boxed());
+            let mut machine = TriggerMachine::default();
+            let mut session: Option<ShortcutCaptureSession> = None;
+            while let Some(input) = inputs.next().await {
+                match input {
+                    Input::Fallback(Some(accelerator)) => {
+                        machine.set_binding(TriggerBinding::parse(&accelerator));
+                        if session.is_none()
+                            && let Some((started, receiver)) = ShortcutCaptureSession::start()
+                        {
+                            session = Some(started);
+                            inputs.push(receiver.map(Input::Key).boxed());
+                        }
+                    }
+                    Input::Fallback(None) => {
+                        machine.set_binding(None);
+                        session = None;
+                    }
+                    Input::Key(event) => {
+                        if machine.event(event) == TriggerDecision::Triggered
+                            && hub.borrow().hook_trigger_armed()
+                        {
+                            let _ = sender.try_send(NativeEvent::ToggleRecording);
+                        }
+                    }
+                }
+            }
+        });
+        Some(task)
     }
 
     pub(crate) fn install_menu_actions(&self, cx: &mut App) {

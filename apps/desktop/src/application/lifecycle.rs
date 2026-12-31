@@ -10891,6 +10891,10 @@ mod tests {
             fn uses_portal(&self) -> bool {
                 false
             }
+
+            fn probe_available(&self, _binding: &Shortcut) -> std::result::Result<(), String> {
+                Ok(())
+            }
         }
 
         crate::platform::os::go_headless();

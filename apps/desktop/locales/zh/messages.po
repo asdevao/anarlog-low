@@ -117,6 +117,10 @@ msgstr "所选时段内，共有 {total} 次对话，其中 {peakCount} 次始�
 msgid "{remaining} days left"
 msgstr "还剩 {remaining} 天"
 
+#: src/product/pages.rs
+msgid "{shortcut} is already used by another app. Try a different shortcut."
+msgstr "{shortcut} 已被其他程序占用，请换一个组合键。"
+
 #: src/workspace/open_note/meeting_info.rs
 msgid "{time} AM"
 msgstr "上午{time}"

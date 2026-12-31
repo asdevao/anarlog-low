@@ -1,3 +1,4 @@
+use crate::platform::shortcut_capture::{accelerator, modifier_bits};
 use gpui::Keystroke;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -16,18 +17,15 @@ pub fn record(keystroke: &Keystroke) -> Recorded {
         return Recorded::Ignore;
     };
     let modifiers = &keystroke.modifiers;
-    let parts = [
-        (modifiers.control, "Control"),
-        (modifiers.alt, "Alt"),
-        (modifiers.shift, "Shift"),
-        (modifiers.platform, "Super"),
-    ]
-    .into_iter()
-    .filter(|(held, _)| *held)
-    .map(|(_, name)| name.to_owned())
-    .chain([code])
-    .collect::<Vec<_>>();
-    Recorded::Shortcut(parts.join("+"))
+    Recorded::Shortcut(accelerator(
+        modifier_bits(
+            modifiers.control,
+            modifiers.alt,
+            modifiers.shift,
+            modifiers.platform,
+        ),
+        &code,
+    ))
 }
 
 fn code(key: &str) -> Option<String> {
@@ -245,6 +243,54 @@ mod tests {
             portal_labels("<Control><Alt>space"),
             vec!["Ctrl", "Alt", "Space"]
         );
+    }
+
+    #[test]
+    fn hook_capture_and_window_capture_agree() {
+        use crate::platform::shortcut_capture::{ChordCapture, HookEvent};
+
+        fn hook_chord(vks: &[u16]) -> Option<String> {
+            let mut machine = ChordCapture::new(true);
+            for vk in vks {
+                assert_eq!(
+                    machine.event(HookEvent {
+                        down: true,
+                        vk: *vk,
+                        extended: false,
+                        scan: 0,
+                    }),
+                    crate::platform::shortcut_capture::CaptureTransition::None
+                );
+            }
+            match machine.event(HookEvent {
+                down: false,
+                vk: vks[vks.len() - 1],
+                extended: false,
+                scan: 0,
+            }) {
+                crate::platform::shortcut_capture::CaptureTransition::Submit(shortcut) => {
+                    Some(shortcut)
+                }
+                _ => None,
+            }
+        }
+
+        for (keystroke, vks) in [
+            ("r", vec![0x52u16]),
+            ("ctrl-r", vec![0x11, 0x52]),
+            ("ctrl-alt-r", vec![0x11, 0x12, 0x52]),
+            ("ctrl-alt-shift-r", vec![0x11, 0x12, 0x10, 0x52]),
+            ("ctrl-f5", vec![0x11, 0x74]),
+            ("ctrl-alt-k", vec![0x11, 0x12, 0x4B]),
+        ] {
+            let Recorded::Shortcut(from_window) = press(keystroke) else {
+                panic!("{keystroke} records over the window path");
+            };
+            let Some(from_hook) = hook_chord(&vks) else {
+                panic!("{keystroke} submits over the hook path");
+            };
+            assert_eq!(from_window, from_hook, "mismatch for {keystroke}");
+        }
     }
 
     #[test]

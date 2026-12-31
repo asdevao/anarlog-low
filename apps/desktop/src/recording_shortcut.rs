@@ -101,6 +101,9 @@ pub trait ShortcutBackend {
         force: bool,
     ) -> Result<ReplaceOutcome>;
     fn uses_portal(&self) -> bool;
+    /// Reports whether `binding`'s accelerator is free for us to register, or
+    /// already taken by another app.
+    fn probe_available(&self, binding: &Shortcut) -> std::result::Result<(), String>;
 }
 
 impl ShortcutBackend for NativeShortcuts {
@@ -114,6 +117,19 @@ impl ShortcutBackend for NativeShortcuts {
 
     fn uses_portal(&self) -> bool {
         NativeShortcuts::uses_portal(self)
+    }
+
+    fn probe_available(&self, binding: &Shortcut) -> std::result::Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            if !NativeShortcuts::uses_portal(self) {
+                return crate::platform::shortcut_capture::probe_hotkey_available(
+                    &binding.accelerator,
+                );
+            }
+        }
+        let _ = binding;
+        Ok(())
     }
 }
 
@@ -144,6 +160,15 @@ pub struct ShortcutHub<B> {
     dictation_shortcut: Option<String>,
     dictation_active: bool,
     dictation_configured: Option<Arc<AtomicBool>>,
+    /// Windows keyboard-hook fallback: the recording binding whose
+    /// registration failed and is therefore triggered by the low-level
+    /// keyboard hook instead of RegisterHotKey.
+    #[cfg(target_os = "windows")]
+    hook_fallback_shortcut: Option<String>,
+    /// Notified whenever `hook_fallback_shortcut` changes so the trigger
+    /// task can install or remove its hook session.
+    #[cfg(target_os = "windows")]
+    hook_fallback_signal: Option<futures::channel::mpsc::UnboundedSender<Option<String>>>,
 }
 
 impl<B: ShortcutBackend> ShortcutHub<B> {
@@ -161,6 +186,58 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             dictation_shortcut: None,
             dictation_active: false,
             dictation_configured,
+            #[cfg(target_os = "windows")]
+            hook_fallback_shortcut: None,
+            #[cfg(target_os = "windows")]
+            hook_fallback_signal: None,
+        }
+    }
+
+    /// Installs the channel the keyboard-hook trigger task listens on for
+    /// fallback changes (Windows only).
+    #[cfg(target_os = "windows")]
+    pub fn set_hook_fallback_signal(
+        &mut self,
+        signal: futures::channel::mpsc::UnboundedSender<Option<String>>,
+    ) {
+        self.hook_fallback_signal = Some(signal);
+    }
+
+    /// Whether the keyboard-hook fallback may currently fire the recording
+    /// shortcut. Mirrors the RegisterHotKey path's suspension rule: the
+    /// shortcut is deactivated while recording capture is open.
+    #[cfg(target_os = "windows")]
+    pub fn hook_trigger_armed(&self) -> bool {
+        self.hook_fallback_shortcut.is_some() && !self.recording_suspended
+    }
+
+    /// Whether the backend still owns the record binding. While the hook
+    /// fallback owns it, the backend must neither register nor hold it, so
+    /// the two trigger paths can never both fire.
+    fn backend_owns_record_binding(&self, record: &str) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.hook_fallback_shortcut.as_deref() != Some(record)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            true
+        }
+    }
+
+    /// Switches the record binding between the backend (RegisterHotKey) and
+    /// the keyboard-hook fallback, notifying the trigger task.
+    #[cfg(target_os = "windows")]
+    fn update_hook_fallback(&mut self, shortcut: Option<&str>) {
+        let shortcut = shortcut.map(str::to_owned);
+        if self.hook_fallback_shortcut == shortcut {
+            return;
+        }
+        self.hook_fallback_shortcut = shortcut.clone();
+        if let Some(signal) = self.hook_fallback_signal.as_ref()
+            && signal.unbounded_send(shortcut).is_err()
+        {
+            self.hook_fallback_signal = None;
         }
     }
 
@@ -190,6 +267,7 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
         } else {
             if !self.recording_suspended
                 && let Some(record) = self.recording_shortcut.as_deref()
+                && self.backend_owns_record_binding(record)
             {
                 all.push(Shortcut {
                     id: RECORD_SHORTCUT_ID.into(),
@@ -215,6 +293,17 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
         self.dictation_shortcut
             .as_deref()
             .is_some_and(|dictation| hotkeys_conflict(dictation, shortcut))
+    }
+
+    /// Checks whether `shortcut` is already registered as a global hotkey by
+    /// another app, without changing any current registration.
+    pub fn probe_available(&self, shortcut: &str) -> std::result::Result<(), String> {
+        let binding = Shortcut {
+            id: RECORD_SHORTCUT_ID.into(),
+            accelerator: shortcut.into(),
+            active_during_capture_only: false,
+        };
+        self.backend.probe_available(&binding)
     }
 
     fn sync_record_gate(&self) {
@@ -297,6 +386,8 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
         let without_record = self.desired_bindings()?;
         self.backend.replace_with_outcome(&without_record, false)?;
         let Some(shortcut) = shortcut else {
+            #[cfg(target_os = "windows")]
+            self.update_hook_fallback(None);
             return Ok(RecordingConfigureOutcome::Disabled);
         };
         validate(shortcut)?;
@@ -312,12 +403,30 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
         self.recording_shortcut = Some(shortcut.to_owned());
         let all = self.desired_bindings()?;
         if let Err(error) = self.backend.replace_with_outcome(&all, false) {
-            self.recording_shortcut = None;
-            return Err(failed(crate::i18n::source_message(
-                crate::i18n::RECORDING_SHORTCUT_UNAVAILABLE,
-                &[("error", &error.to_string())],
-            )));
+            #[cfg(target_os = "windows")]
+            {
+                // Another app has already registered this combination with
+                // RegisterHotKey. Keep the shortcut and trigger it from the
+                // keyboard hook instead, exactly like the capture path does.
+                tracing::info!(
+                    shortcut,
+                    %error,
+                    "recording shortcut enabled through the keyboard hook fallback"
+                );
+                self.update_hook_fallback(Some(shortcut));
+                return Ok(RecordingConfigureOutcome::Ready { assigned: None });
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                self.recording_shortcut = None;
+                return Err(failed(crate::i18n::source_message(
+                    crate::i18n::RECORDING_SHORTCUT_UNAVAILABLE,
+                    &[("error", &error.to_string())],
+                )));
+            }
         }
+        #[cfg(target_os = "windows")]
+        self.update_hook_fallback(None);
         Ok(RecordingConfigureOutcome::Ready { assigned: None })
     }
 
@@ -331,6 +440,8 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             return Ok(());
         }
         if suspended {
+            #[cfg(target_os = "windows")]
+            self.update_hook_fallback(None);
             let all = self.desired_bindings()?;
             return self.backend.replace_with_outcome(&all, false).map(|_| ());
         }
@@ -338,16 +449,34 @@ impl<B: ShortcutBackend> ShortcutHub<B> {
             return Ok(());
         }
         let all = self.desired_bindings()?;
-        self.backend
-            .replace_with_outcome(&all, false)
-            .map(|_| ())
-            .map_err(|error| {
+        if let Err(error) = self.backend.replace_with_outcome(&all, false) {
+            #[cfg(target_os = "windows")]
+            {
+                // Resume like configure does: the keyboard-hook fallback
+                // takes over the binding when registration still fails.
+                tracing::info!(
+                    shortcut = self.recording_shortcut.as_deref().unwrap_or_default(),
+                    %error,
+                    "recording shortcut re-enabled through the keyboard hook fallback"
+                );
+                let shortcut = self.recording_shortcut.clone();
+                if let Some(shortcut) = shortcut.as_deref() {
+                    self.update_hook_fallback(Some(shortcut));
+                }
+                return Ok(());
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
                 self.recording_shortcut = None;
-                failed(crate::i18n::source_message(
+                return Err(failed(crate::i18n::source_message(
                     crate::i18n::RECORDING_SHORTCUT_UNAVAILABLE,
                     &[("error", &error.to_string())],
-                ))
-            })
+                )));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        self.update_hook_fallback(None);
+        Ok(())
     }
 
     pub fn set_recording_portal_confirmed(&mut self, confirmed: bool) {
@@ -539,6 +668,20 @@ impl EventEmitter<RecordingStatusRequest> for RecordingShortcutStatus {}
 
 struct StatusGlobal(Entity<RecordingShortcutStatus>);
 impl Global for StatusGlobal {}
+
+/// Keeps a handle to the native shortcut hub after `RecordingShortcut`
+/// consumes the `RecordingHotkeys` global, so the settings UI can probe
+/// whether a captured combination is already taken by another app.
+struct ShortcutProbeGlobal(Rc<RefCell<ShortcutHub<NativeShortcuts>>>);
+impl Global for ShortcutProbeGlobal {}
+
+/// Reports whether `accelerator` is already registered by another app.
+/// Returns `None` when there is no native shortcut backend (portal mode or
+/// unavailable shortcuts), in which case capture falls through to save.
+pub fn probe_shortcut_occupied(accelerator: &str, cx: &App) -> Option<bool> {
+    cx.try_global::<ShortcutProbeGlobal>()
+        .map(|global| global.0.borrow().probe_available(accelerator).is_err())
+}
 
 impl RecordingShortcutStatus {
     pub fn global(cx: &App) -> Option<Entity<Self>> {
@@ -748,6 +891,7 @@ impl RecordingShortcut {
             match cx.has_global::<RecordingHotkeys>() {
                 true => {
                     let hotkeys = cx.remove_global::<RecordingHotkeys>();
+                    cx.set_global(ShortcutProbeGlobal(hotkeys.hub.clone()));
                     (
                         Box::new(RecordingPort::new(hotkeys.hub)),
                         hotkeys.portal_outcomes,
@@ -1364,6 +1508,7 @@ mod tests {
         calls: Arc<Mutex<Vec<RecordedBindings>>>,
         force_calls: Arc<Mutex<Vec<bool>>>,
         fail_accelerator: Arc<Mutex<Option<String>>>,
+        occupied: Arc<Mutex<Vec<String>>>,
     }
 
     impl FakeBackend {
@@ -1401,6 +1546,157 @@ mod tests {
         fn uses_portal(&self) -> bool {
             self.portal
         }
+
+        fn probe_available(&self, binding: &Shortcut) -> std::result::Result<(), String> {
+            if self
+                .occupied
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|accelerator| accelerator.as_str() == &*binding.accelerator)
+            {
+                Err(binding.accelerator.to_string())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn probe_available_reports_occupied_accelerators() {
+        let backend = FakeBackend {
+            occupied: Arc::new(Mutex::new(vec!["Alt+KeyR".into()])),
+            ..FakeBackend::default()
+        };
+        let hub = ShortcutHub::new(backend, None, None);
+        assert_eq!(hub.probe_available("Alt+KeyR").unwrap_err(), "Alt+KeyR");
+        assert!(hub.probe_available("Control+Alt+KeyK").is_ok());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn configure_failure_switches_record_binding_to_hook_fallback() {
+        use futures::StreamExt as _;
+
+        let backend = FakeBackend {
+            fail_accelerator: Arc::new(Mutex::new(Some("Control+Alt+KeyJ".into()))),
+            ..FakeBackend::default()
+        };
+        let (signal, mut rx) = futures::channel::mpsc::unbounded();
+        let mut hub = ShortcutHub::new(backend, None, None);
+        hub.set_hook_fallback_signal(signal);
+        let outcome = hub
+            .configure_recording(Some("Control+Alt+KeyJ"), false)
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            RecordingConfigureOutcome::Ready { assigned: None }
+        ));
+        assert!(hub.hook_trigger_armed());
+        let mut seen = Vec::new();
+        while let Ok(Some(change)) = rx.try_next() {
+            seen.push(change);
+        }
+        assert_eq!(
+            seen,
+            vec![Some("Control+Alt+KeyJ".to_string())],
+            "the fallback signal must carry the binding"
+        );
+        // The backend must no longer hold the record binding: only the hook
+        // path owns it, so the two paths can never both fire.
+        let accelerators: Vec<String> = hub
+            .desired_bindings()
+            .unwrap()
+            .into_iter()
+            .map(|binding| binding.accelerator.to_string())
+            .collect();
+        assert!(!accelerators.iter().any(|a| a == "Control+Alt+KeyJ"));
+
+        // A later free combination returns the binding to the backend.
+        let outcome = hub
+            .configure_recording(Some("Control+Alt+KeyK"), false)
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            RecordingConfigureOutcome::Ready { assigned: None }
+        ));
+        assert!(!hub.hook_trigger_armed());
+        let mut cleared = Vec::new();
+        while let Ok(Some(change)) = rx.try_next() {
+            cleared.push(change);
+        }
+        assert_eq!(cleared, vec![None]);
+        let accelerators: Vec<String> = hub
+            .desired_bindings()
+            .unwrap()
+            .into_iter()
+            .map(|binding| binding.accelerator.to_string())
+            .collect();
+        assert!(accelerators.iter().any(|a| a == "Control+Alt+KeyK"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn suspension_disarms_hook_fallback_and_resume_rearms_it() {
+        use futures::StreamExt as _;
+
+        let backend = FakeBackend {
+            fail_accelerator: Arc::new(Mutex::new(Some("Control+Alt+KeyJ".into()))),
+            ..FakeBackend::default()
+        };
+        let (signal, mut rx) = futures::channel::mpsc::unbounded();
+        let mut hub = ShortcutHub::new(backend, None, None);
+        hub.set_hook_fallback_signal(signal);
+        hub.configure_recording(Some("Control+Alt+KeyJ"), false)
+            .unwrap();
+        assert!(hub.hook_trigger_armed());
+        let mut armed = Vec::new();
+        while let Ok(Some(change)) = rx.try_next() {
+            armed.push(change);
+        }
+        assert_eq!(armed, vec![Some("Control+Alt+KeyJ".to_string())]);
+
+        hub.set_recording_suspended(true).unwrap();
+        assert!(
+            !hub.hook_trigger_armed(),
+            "capture suspends the hook trigger like the hotkey path"
+        );
+        let mut seen = Vec::new();
+        while let Ok(Some(change)) = rx.try_next() {
+            seen.push(change);
+        }
+        assert_eq!(seen, vec![None]);
+
+        hub.set_recording_suspended(false).unwrap();
+        assert!(
+            hub.hook_trigger_armed(),
+            "resume falls back to the hook again when registration still fails"
+        );
+        let mut seen = Vec::new();
+        while let Ok(Some(change)) = rx.try_next() {
+            seen.push(change);
+        }
+        assert_eq!(seen, vec![Some("Control+Alt+KeyJ".to_string())]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn native_backend_probe_reports_foreign_hotkey() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+        };
+        let shortcuts = crate::platform::shortcuts::NativeShortcuts::new(|_, _| {})
+            .expect("native shortcut backend");
+        let hub = ShortcutHub::new(shortcuts, None, None);
+        let held =
+            unsafe { RegisterHotKey(None, 0x7B22, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x4A) };
+        assert!(held.is_ok(), "foreign registration failed: {held:?}");
+        assert!(
+            hub.probe_available("Control+Alt+KeyJ").is_err(),
+            "hub probe must report the foreign-registered combination as taken"
+        );
+        assert!(hub.probe_available("Control+Alt+KeyK").is_ok());
+        unsafe { UnregisterHotKey(None, 0x7B22) }.ok();
     }
 
     #[test]
@@ -1497,10 +1793,20 @@ mod tests {
         );
 
         *backend.fail_accelerator.lock().unwrap() = Some("Control+Alt+KeyX".into());
-        assert!(
-            hub.configure_recording(Some("Control+Alt+KeyX"), false)
-                .is_err()
-        );
+        let outcome = hub.configure_recording(Some("Control+Alt+KeyX"), false);
+        #[cfg(target_os = "windows")]
+        {
+            // Registration failure no longer drops the binding on Windows:
+            // the keyboard-hook fallback takes over (and the backend must
+            // not keep the record binding).
+            assert!(matches!(
+                outcome.unwrap(),
+                RecordingConfigureOutcome::Ready { assigned: None }
+            ));
+            assert!(hub.hook_trigger_armed());
+        }
+        #[cfg(not(target_os = "windows"))]
+        assert!(outcome.is_err());
         assert!(
             hub.desired_bindings()
                 .unwrap()
